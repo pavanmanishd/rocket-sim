@@ -1,0 +1,10 @@
+[package]
+name = "math3d"
+description = "no_std 3-D vector, matrix and quaternion math shared by the plant and the flight computer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libm.workspace = true

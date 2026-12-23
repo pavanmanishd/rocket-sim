@@ -1,0 +1,4 @@
+[env]
+# The flight computer keeps its solver workspace inline; give test threads headroom
+# for the debug-build copies made while boxing it.
+RUST_MIN_STACK = "16777216"
