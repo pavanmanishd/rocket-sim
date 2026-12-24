@@ -16,9 +16,15 @@
 pub mod actuators;
 pub mod atmosphere;
 pub mod dynamics;
+pub mod plant;
+pub mod rng;
+pub mod sensors;
 pub mod vehicle;
 
 pub use actuators::{EngineModel, GimbalActuator, GimbalParams};
 pub use atmosphere::{isa, Atmosphere, WindProfile};
 pub use dynamics::{rk4_step, Derivative, RigidState};
+pub use plant::{ActuatorCommand, Plant, PlantFaults, StepOutcome, TouchdownState};
+pub use rng::Rng;
+pub use sensors::{DropoutWindow, GnssFix, ImuSample, SensorConfig, SensorReadings, SensorSuite};
 pub use vehicle::VehicleParams;
