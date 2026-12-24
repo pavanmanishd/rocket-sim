@@ -1,0 +1,16 @@
+[package]
+name = "flight-computer"
+description = "no_std, allocation-free 100 Hz flight software: EKF, G-FOLD guidance, TVC control, FDIR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+math3d = { path = "../math3d" }
+
+[dev-dependencies]
+physics-plant = { path = "../physics-plant" }
+
+[[test]]
+name = "zero_alloc"
+harness = false

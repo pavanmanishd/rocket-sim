@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/math3d",
     "crates/physics-plant",
+    "crates/flight-computer",
 ]
 exclude = ["crates/flight-computer/nostd-check"]
 
