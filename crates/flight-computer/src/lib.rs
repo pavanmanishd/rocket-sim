@@ -8,11 +8,20 @@
 // Index loops read most clearly in the dense linear-algebra kernels.
 #![allow(clippy::needless_range_loop)]
 
+pub mod config;
+pub mod control;
 pub mod ekf;
+pub mod fc;
+pub mod fdir;
 pub mod gfold;
 pub mod guidance;
 pub mod socp;
 
+pub use config::{AbortConfig, ControlConfig, FcConfig, FdirConfig, GuidanceConfig, VehicleModel};
 pub use ekf::{EkfConfig, NavInit};
+pub use fc::{
+    AbortReason, ActuatorCmd, FcOutput, FlightComputer, FlightMode, GnssMeas, GuidanceTelemetry,
+    ImuMeas, NavSolution, SensorFrame,
+};
 pub use gfold::Plan;
 pub use guidance::{GuidanceEvent, GuidanceStats};
