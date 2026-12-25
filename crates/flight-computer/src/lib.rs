@@ -8,9 +8,11 @@
 // Index loops read most clearly in the dense linear-algebra kernels.
 #![allow(clippy::needless_range_loop)]
 
+pub mod ekf;
 pub mod gfold;
 pub mod guidance;
 pub mod socp;
 
+pub use ekf::{EkfConfig, NavInit};
 pub use gfold::Plan;
 pub use guidance::{GuidanceEvent, GuidanceStats};
