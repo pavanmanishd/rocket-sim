@@ -1,0 +1,21 @@
+# Bare-metal link check, built by tests/no_std_build.rs for wasm32-unknown-unknown.
+# It defines its own #[panic_handler], which fails to compile if anything in the
+# flight-computer dependency graph pulls in std.
+[package]
+name = "flight-computer-nostd-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flight-computer = { path = ".." }
+math3d = { path = "../../math3d" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+
+[workspace]
