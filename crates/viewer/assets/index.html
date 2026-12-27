@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Powered descent replay</title>
+<style>/*__STYLE__*/</style>
+</head>
+<body>
+<header class="bar">
+  <div class="title">
+    <span class="mark"></span>
+    <h1>Powered descent replay</h1>
+    <span id="source" class="muted"></span>
+  </div>
+  <div id="outcome" class="pills"></div>
+</header>
+
+<main class="grid">
+  <section class="panel scene-panel">
+    <canvas id="scene"></canvas>
+    <div class="scene-tools">
+      <button data-cam="overview" class="seg on">Overview</button>
+      <button data-cam="follow" class="seg">Follow</button>
+      <button data-cam="top" class="seg">Top</button>
+    </div>
+    <div class="legend">
+      <span><i class="sw accent"></i>true trajectory</span>
+      <span><i class="sw est"></i>EKF estimate</span>
+      <span><i class="sw plan"></i>active G-FOLD plan</span>
+      <span id="scale-note" class="muted"></span>
+    </div>
+    <div class="hint muted">drag to orbit · scroll to zoom · space to play</div>
+  </section>
+
+  <aside class="side">
+    <section class="panel">
+      <div id="hud" class="hud"></div>
+    </section>
+    <section class="panel">
+      <h2>Faults</h2>
+      <div id="faults" class="faults"></div>
+    </section>
+    <section class="panel">
+      <h2>Landing dispersion</h2>
+      <canvas id="dispersion"></canvas>
+      <div id="disp-legend" class="disp-legend muted"></div>
+    </section>
+    <section class="panel">
+      <h2>Summary</h2>
+      <div id="summary" class="summary"></div>
+    </section>
+  </aside>
+
+  <section class="panel plots-panel">
+    <div id="plots" class="plots"></div>
+  </section>
+</main>
+
+<footer class="timeline">
+  <button id="play" class="play" aria-label="Play">&#9654;</button>
+  <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+  <span id="clock" class="clock"></span>
+  <select id="speed" aria-label="Playback speed">
+    <option value="0.25">0.25&times;</option>
+    <option value="0.5">0.5&times;</option>
+    <option value="1" selected>1&times;</option>
+    <option value="2">2&times;</option>
+    <option value="5">5&times;</option>
+    <option value="10">10&times;</option>
+  </select>
+</footer>
+
+<script>
+const DATA = "__DATA__";
+/*__SCRIPT__*/
+</script>
+</body>
+</html>

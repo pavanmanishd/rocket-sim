@@ -1,0 +1,13 @@
+[package]
+name = "viewer"
+description = "Dark-mode 3D trajectory and telemetry replay viewer, served as a self-contained local web page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sim-runner = { path = "../sim-runner" }

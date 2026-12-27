@@ -5,6 +5,7 @@ members = [
     "crates/physics-plant",
     "crates/flight-computer",
     "crates/sim-runner",
+    "crates/viewer",
 ]
 exclude = ["crates/flight-computer/nostd-check"]
 
