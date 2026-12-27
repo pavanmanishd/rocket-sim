@@ -1,0 +1,150 @@
+//! Command-line entry point.
+//!
+//! ```text
+//! sim-runner single      [--seed N] [--fault none|derate|stuck|dropout] [--dispersed INDEX] [--out FILE]
+//! sim-runner monte-carlo [--runs N] [--seed N] [--threads N] [--out DIR]
+//! ```
+
+use sim_runner::monte_carlo::{campaign, print_summary, McConfig};
+use sim_runner::{run, FaultKind, Scenario};
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  sim-runner single      [--seed N] [--fault none|derate|stuck|dropout] [--dispersed INDEX] [--out FILE]
+  sim-runner monte-carlo [--runs N] [--seed N] [--threads N] [--out DIR]";
+
+struct Args {
+    command: String,
+    opts: Vec<(String, String)>,
+}
+
+fn parse() -> Result<Args, String> {
+    let mut it = std::env::args().skip(1);
+    let command = it.next().ok_or_else(|| USAGE.to_string())?;
+    let mut opts = Vec::new();
+    while let Some(k) = it.next() {
+        let key = k
+            .strip_prefix("--")
+            .ok_or_else(|| format!("unexpected argument '{k}'\n{USAGE}"))?;
+        let v = it
+            .next()
+            .ok_or_else(|| format!("missing value for --{key}"))?;
+        opts.push((key.to_string(), v));
+    }
+    Ok(Args { command, opts })
+}
+
+impl Args {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.opts
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+    fn num<T: std::str::FromStr>(&self, key: &str, default: T) -> Result<T, String> {
+        match self.get(key) {
+            None => Ok(default),
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("invalid value for --{key}: {v}")),
+        }
+    }
+    fn check_known(&self, known: &[&str]) -> Result<(), String> {
+        for (k, _) in &self.opts {
+            if !known.contains(&k.as_str()) {
+                return Err(format!("unknown option --{k}\n{USAGE}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn single(a: &Args) -> Result<(), String> {
+    a.check_known(&["seed", "fault", "dispersed", "out"])?;
+    let seed: u64 = a.num("seed", 42)?;
+    let fault = match a.get("fault") {
+        None => None,
+        Some(f) => Some(FaultKind::parse(f).ok_or_else(|| format!("unknown fault '{f}'"))?),
+    };
+    let scenario = match a.get("dispersed") {
+        Some(i) => {
+            let i: u64 = i.parse().map_err(|_| format!("invalid --dispersed {i}"))?;
+            Scenario::dispersed(seed, i, fault)
+        }
+        None => Scenario::nominal_with_fault(seed, fault.unwrap_or(FaultKind::None)),
+    };
+    let out = PathBuf::from(a.get("out").unwrap_or("results/flight.jsonl"));
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    let file = File::create(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let mut w = BufWriter::new(file);
+    let r = run(&scenario, Some(&mut w));
+    drop(w);
+    println!("telemetry: {}", out.display());
+    println!(
+        "fault {} | landed {} | success {} | t {:.2} s | miss {:.3} m | vz {:.3} m/s | vh {:.3} m/s | tilt {:.3} deg | rate {:.3} deg/s | prop left {:.1} kg | mode {} | abort {}",
+        r.fault.name(),
+        r.landed,
+        r.success,
+        r.touchdown_time,
+        r.radial_miss,
+        r.vertical_speed,
+        r.horizontal_speed,
+        r.tilt_deg,
+        r.rate_deg_s,
+        r.prop_remaining,
+        r.final_mode,
+        r.abort_reason
+    );
+    if !r.failed_criteria.is_empty() {
+        println!("failed criteria: {:?}", r.failed_criteria);
+    }
+    println!(
+        "guidance: {} solves, {} cycles, {} failed cycles",
+        r.guidance.solves, r.guidance.cycles, r.guidance.cycle_failures
+    );
+    Ok(())
+}
+
+fn monte_carlo(a: &Args) -> Result<(), String> {
+    a.check_known(&["runs", "seed", "threads", "out"])?;
+    let default_threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let cfg = McConfig {
+        runs: a.num("runs", 1000)?,
+        seed: a.num("seed", 42)?,
+        threads: a.num("threads", default_threads)?.max(1),
+    };
+    let dir = PathBuf::from(a.get("out").unwrap_or("results"));
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let report = campaign(cfg);
+    print_summary(&report);
+    let path = dir.join("monte_carlo.json");
+    let file = File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+    serde_json::to_writer_pretty(BufWriter::new(file), &report).map_err(|e| e.to_string())?;
+    println!("results: {}", path.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let result = parse().and_then(|a| match a.command.as_str() {
+        "single" => single(&a),
+        "monte-carlo" => monte_carlo(&a),
+        "-h" | "--help" | "help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => Err(format!("unknown command '{other}'\n{USAGE}")),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
