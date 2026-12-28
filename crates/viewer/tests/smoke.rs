@@ -23,6 +23,11 @@ fn renders_recorded_flight_and_dispersion() {
         doc.series.faults.iter().any(|f| f & 1 != 0),
         "derate flag visible in series"
     );
+    assert!(
+        doc.series.slosh_x.iter().any(|x| x.abs() > 0.01),
+        "slosh visible in series"
+    );
+    assert_eq!(doc.series.rcs_y.len(), doc.series.t.len());
 
     let report = campaign(McConfig {
         runs: 4,
@@ -48,16 +53,16 @@ fn renders_recorded_flight_and_dispersion() {
 
 #[test]
 fn rejects_malformed_logs() {
-    let meta = r#"{"type":"meta","schema_version":1,"pad":[0,0,0],"vehicle":{}}"#;
+    let meta = r#"{"type":"meta","schema_version":2,"pad":[0,0,0],"vehicle":{}}"#;
     assert!(data::parse_flight("", "x").is_err());
     assert!(
-        data::parse_flight(r#"{"type":"meta","schema_version":2}"#, "x")
+        data::parse_flight(r#"{"type":"meta","schema_version":1}"#, "x")
             .unwrap_err()
             .contains("schema_version")
     );
     let tick = |t: f64| {
         format!(
-            r#"{{"type":"tick","t":{t},"mode":"powered_descent","truth":{{"pos":[0,0,10],"vel":[0,0,-1],"quat":[1,0,0,0],"prop":1,"gear_alt":6}},"est":{{"pos":[0,0,10]}},"cmd":{{"throttle":0.5,"gimbal":[0,0]}},"act":{{"thrust":1,"gimbal":[0,0]}},"guidance":{{"t_go":1}},"faults":0,"eta":1}}"#
+            r#"{{"type":"tick","t":{t},"mode":"powered_descent","truth":{{"pos":[0,0,10],"vel":[0,0,-1],"quat":[1,0,0,0],"prop":1,"gear_alt":6,"com_station":3.6,"aero_torque":[0,0,0],"slosh":{{"disp":[0,0]}}}},"est":{{"pos":[0,0,10],"heading_sigma":0.01}},"cmd":{{"throttle":0.5,"gimbal":[0,0]}},"act":{{"thrust":1,"gimbal":[0,0],"rcs":[0,0,0]}},"guidance":{{"t_go":1}},"faults":0,"eta":1}}"#
         )
     };
     let ok = format!("{meta}\n{}\n{}\n", tick(0.0), tick(0.01));

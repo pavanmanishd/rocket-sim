@@ -21,8 +21,9 @@ pub fn render(doc: &Document) -> Result<String, String> {
 }
 
 /// Element ids the script relies on; `--check` verifies they are present.
-pub const REQUIRED_IDS: [&str; 9] = [
-    "scene",
+pub const REQUIRED_IDS: [&str; 10] = [
+    "gl",
+    "overlay",
     "dispersion",
     "plots",
     "play",

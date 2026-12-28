@@ -35,6 +35,19 @@ pub struct Series {
     pub t_go: Vec<f64>,
     pub mode: Vec<u8>,
     pub faults: Vec<u16>,
+    /// Slosh-mass displacement, body x/y, cm.
+    pub slosh_x: Vec<f64>,
+    pub slosh_y: Vec<f64>,
+    /// Actual RCS torque, body axes, N m.
+    pub rcs_x: Vec<f64>,
+    pub rcs_y: Vec<f64>,
+    pub rcs_z: Vec<f64>,
+    /// EKF heading standard deviation, deg.
+    pub heading_sigma: Vec<f64>,
+    /// Aerodynamic torque magnitude about the CoM, N m.
+    pub aero_torque: Vec<f64>,
+    /// Rigid CoM station above the gear plane, m.
+    pub com: Vec<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,9 +130,9 @@ pub fn parse_flight(text: &str, source: &str) -> Result<Document, String> {
                     return Err(format!("line {line}: meta record must be the first line"));
                 }
                 let version = v.get("schema_version").and_then(Value::as_u64);
-                if version != Some(1) {
+                if version != Some(2) {
                     return Err(format!(
-                        "unsupported schema_version {version:?} (expected 1)"
+                        "unsupported schema_version {version:?} (expected 2)"
                     ));
                 }
                 meta = Some(v);
@@ -196,6 +209,28 @@ pub fn parse_flight(text: &str, source: &str) -> Result<Document, String> {
                 s.t_go.push(round(num(&v, "/guidance/t_go", line)?, 1e3));
                 s.mode.push(mode as u8);
                 s.faults.push(faults);
+                let arr = |path: &str, k: usize| -> Result<f64, String> {
+                    v.pointer(path)
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.get(k))
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| format!("line {line}: missing {path}[{k}]"))
+                };
+                s.slosh_x
+                    .push(round(100.0 * arr("/truth/slosh/disp", 0)?, 1e3));
+                s.slosh_y
+                    .push(round(100.0 * arr("/truth/slosh/disp", 1)?, 1e3));
+                s.rcs_x.push(round(arr("/act/rcs", 0)?, 10.0));
+                s.rcs_y.push(round(arr("/act/rcs", 1)?, 10.0));
+                s.rcs_z.push(round(arr("/act/rcs", 2)?, 10.0));
+                s.heading_sigma.push(round(
+                    num(&v, "/est/heading_sigma", line)?.to_degrees(),
+                    1e4,
+                ));
+                let at = |k| arr("/truth/aero_torque", k);
+                let tau = (at(0)?.powi(2) + at(1)?.powi(2) + at(2)?.powi(2)).sqrt();
+                s.aero_torque.push(round(tau, 1.0));
+                s.com.push(round(num(&v, "/truth/com_station", line)?, 1e4));
             }
             Some("plan") => {
                 let pos = v

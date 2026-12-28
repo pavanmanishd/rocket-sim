@@ -18,33 +18,70 @@
 
 <main class="grid">
   <section class="panel scene-panel">
-    <canvas id="scene"></canvas>
-    <div class="scene-tools">
-      <button data-cam="overview" class="seg on">Overview</button>
+    <canvas id="gl"></canvas>
+    <canvas id="overlay"></canvas>
+    <div class="scene-tools" role="group" aria-label="Camera">
       <button data-cam="follow" class="seg">Follow</button>
-      <button data-cam="top" class="seg">Top</button>
+      <button data-cam="orbit" class="seg">Orbit</button>
+      <button data-cam="pad" class="seg">Pad</button>
+      <button data-cam="overview" class="seg">Overview</button>
     </div>
-    <div class="legend">
-      <span><i class="sw accent"></i>true trajectory</span>
-      <span><i class="sw est"></i>EKF estimate</span>
-      <span><i class="sw plan"></i>active G-FOLD plan</span>
-      <span id="scale-note" class="muted"></span>
+    <div id="badges" class="badges"></div>
+    <div id="hud" class="hud">
+      <div class="hud-block clock-block">
+        <div class="k">Mission time</div>
+        <div class="v big" id="hud-t">T+0.00</div>
+        <div class="mode" id="hud-mode"></div>
+      </div>
+      <div class="hud-block">
+        <div class="k">Altitude</div>
+        <div class="v" id="hud-alt">–</div>
+      </div>
+      <div class="hud-block">
+        <div class="k">Vertical</div>
+        <div class="v" id="hud-vz">–</div>
+      </div>
+      <div class="hud-block">
+        <div class="k">Horizontal</div>
+        <div class="v" id="hud-vh">–</div>
+      </div>
+      <div class="hud-block gauge-block">
+        <svg id="hud-throttle" viewBox="0 0 64 74" aria-label="Throttle">
+          <path class="track" d=""></path>
+          <path class="fill" d=""></path>
+          <text x="32" y="36" class="gv"></text>
+          <text x="32" y="71" class="gk">THROTTLE</text>
+        </svg>
+      </div>
+      <div class="hud-block gauge-block">
+        <svg id="hud-gimbal" viewBox="0 0 64 74" aria-label="Gimbal">
+          <rect x="6" y="4" width="52" height="52" rx="4" class="frame"></rect>
+          <line x1="32" y1="6" x2="32" y2="54" class="axis"></line>
+          <line x1="8" y1="30" x2="56" y2="30" class="axis"></line>
+          <circle r="4" class="cmd"></circle>
+          <circle r="2.6" class="act"></circle>
+          <text x="32" y="71" class="gk">GIMBAL ±8°</text>
+        </svg>
+      </div>
+      <div class="hud-block prop-block">
+        <div class="k">Propellant</div>
+        <div class="bar-track"><div class="bar-fill" id="hud-prop-bar"></div></div>
+        <div class="v small" id="hud-prop">–</div>
+      </div>
     </div>
-    <div class="hint muted">drag to orbit · scroll to zoom · space to play</div>
+    <div id="scale-note" class="scale-note"></div>
+    <div class="hint">drag to orbit · scroll to zoom · space to play</div>
   </section>
 
   <aside class="side">
     <section class="panel">
-      <div id="hud" class="hud"></div>
-    </section>
-    <section class="panel">
-      <h2>Faults</h2>
-      <div id="faults" class="faults"></div>
-    </section>
-    <section class="panel">
       <h2>Landing dispersion</h2>
       <canvas id="dispersion"></canvas>
-      <div id="disp-legend" class="disp-legend muted"></div>
+      <div id="disp-legend" class="disp-legend"></div>
+    </section>
+    <section class="panel">
+      <h2>Fault flags</h2>
+      <div id="faults" class="faults"></div>
     </section>
     <section class="panel">
       <h2>Summary</h2>
@@ -59,7 +96,7 @@
 
 <footer class="timeline">
   <button id="play" class="play" aria-label="Play">&#9654;</button>
-  <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+  <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Timeline">
   <span id="clock" class="clock"></span>
   <select id="speed" aria-label="Playback speed">
     <option value="0.25">0.25&times;</option>
