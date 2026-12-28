@@ -7,7 +7,7 @@ use flight_computer::{FcOutput, Plan};
 use physics_plant::Plant;
 use serde::Serialize;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub fn mode_name(m: flight_computer::FlightMode) -> &'static str {
     use flight_computer::FlightMode::*;
@@ -68,6 +68,22 @@ pub struct TruthRec {
     pub mass: f64,
     pub prop: f64,
     pub gear_alt: f64,
+    /// Rigid CoM station above the gear plane, m.
+    pub com_station: f64,
+    pub aero_force: [f64; 3],
+    pub aero_torque: [f64; 3],
+    pub slosh: SloshRec,
+}
+
+#[derive(Serialize)]
+pub struct SloshRec {
+    /// Slosh-mass displacement and velocity from neutral, body x/y.
+    pub disp: [f64; 2],
+    pub vel: [f64; 2],
+    pub mass: f64,
+    pub freq_hz: f64,
+    /// Force of the slosh mass on the tank, body axes.
+    pub force: [f64; 3],
 }
 
 #[derive(Serialize)]
@@ -77,6 +93,7 @@ pub struct EstRec {
     pub quat: [f64; 4],
     pub mass: f64,
     pub pos_sigma: f64,
+    pub heading_sigma: f64,
     pub gyro_bias: [f64; 3],
 }
 
@@ -131,6 +148,7 @@ pub struct TickRec {
 impl TickRec {
     pub fn new(plant: &Plant, out: &FcOutput) -> TickRec {
         let s = &plant.state;
+        let d = &plant.diagnostics;
         let g = &out.guidance;
         TickRec {
             kind: "tick",
@@ -145,6 +163,16 @@ impl TickRec {
                 mass: plant.mass(),
                 prop: s.prop_mass,
                 gear_alt: plant.gear_altitude(),
+                com_station: d.com_station,
+                aero_force: d.aero_force.to_array(),
+                aero_torque: d.aero_torque.to_array(),
+                slosh: SloshRec {
+                    disp: [s.slosh_pos.x, s.slosh_pos.y],
+                    vel: [s.slosh_vel.x, s.slosh_vel.y],
+                    mass: d.slosh_mass,
+                    freq_hz: d.slosh_freq_hz,
+                    force: d.slosh_force.to_array(),
+                },
             },
             est: EstRec {
                 pos: out.nav.pos.to_array(),
@@ -152,6 +180,7 @@ impl TickRec {
                 quat: out.nav.att.to_array(),
                 mass: out.nav.mass,
                 pos_sigma: out.nav.pos_sigma,
+                heading_sigma: out.nav.heading_sigma,
                 gyro_bias: out.nav.gyro_bias.to_array(),
             },
             cmd: CmdRec {

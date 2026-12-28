@@ -2,7 +2,7 @@
 
 use crate::actuators::{EngineModel, GimbalActuator};
 use crate::atmosphere::WindProfile;
-use crate::dynamics::{derivative, rk4_step, specific_force_body, ForceInputs, RigidState};
+use crate::dynamics::{derivative, evaluate, rk4_step, Eval, ForceInputs, RigidState};
 use crate::vehicle::VehicleParams;
 use math3d::{clamp, Vec3};
 
@@ -59,6 +59,32 @@ pub struct ImuTruth {
     pub omega: Vec3,
 }
 
+/// Physics diagnostics at the end of the last step (for telemetry).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlantDiagnostics {
+    /// Rigid CoM station above the gear plane, m.
+    pub com_station: f64,
+    pub aero_force: Vec3,
+    pub aero_torque: Vec3,
+    pub slosh_force: Vec3,
+    pub slosh_mass: f64,
+    /// Slosh natural frequency, Hz.
+    pub slosh_freq_hz: f64,
+}
+
+impl PlantDiagnostics {
+    fn from_eval(e: &Eval, slosh_mass: f64) -> Self {
+        PlantDiagnostics {
+            com_station: e.com_station,
+            aero_force: e.aero_force,
+            aero_torque: e.aero_torque,
+            slosh_force: e.slosh_force,
+            slosh_mass,
+            slosh_freq_hz: e.slosh_omega / (2.0 * core::f64::consts::PI),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Plant {
     pub params: VehicleParams,
@@ -72,6 +98,7 @@ pub struct Plant {
     /// Integration substep, s.
     pub substep: f64,
     pub imu_truth: ImuTruth,
+    pub diagnostics: PlantDiagnostics,
     pub touchdown: Option<TouchdownState>,
 }
 
@@ -99,13 +126,22 @@ impl Plant {
             faults,
             substep,
             imu_truth: ImuTruth::default(),
+            diagnostics: PlantDiagnostics::default(),
             touchdown: None,
         };
-        plant.imu_truth = ImuTruth {
-            specific_force: specific_force_body(&params, &state, &plant.force_inputs()),
-            omega: state.omega,
-        };
+        plant.refresh_instantaneous();
         plant
+    }
+
+    /// Recompute IMU truth and diagnostics from the current state and inputs.
+    fn refresh_instantaneous(&mut self) {
+        let e = evaluate(&self.params, &self.state, &self.force_inputs());
+        self.imu_truth = ImuTruth {
+            specific_force: e.specific_force,
+            omega: self.state.omega,
+        };
+        let ms = self.params.mass_props(self.state.prop_mass).slosh.mass;
+        self.diagnostics = PlantDiagnostics::from_eval(&e, ms);
     }
 
     /// Start with the engine already burning at `throttle` (powered descent is
@@ -113,8 +149,7 @@ impl Plant {
     pub fn with_engine_lit(mut self, throttle: f64) -> Self {
         self.engine.thrust =
             self.engine.effective_throttle(throttle) * self.engine.max_thrust * self.engine.eta;
-        self.imu_truth.specific_force =
-            specific_force_body(&self.params, &self.state, &self.force_inputs());
+        self.refresh_instantaneous();
         self
     }
 
@@ -174,6 +209,7 @@ impl Plant {
             let prev_gear = prev.gear_point(&params).z;
             let mut next = rk4_step(&prev, h, |s| derivative(&params, s, &inp));
             next.prop_mass = next.prop_mass.max(0.0);
+            next.constrain_slosh(params.slosh_max_displacement);
             let next_gear = next.gear_point(&params).z;
 
             if prev_gear > 0.0 && next_gear <= 0.0 {
@@ -184,6 +220,8 @@ impl Plant {
                     att: prev.att.nlerp(next.att, f),
                     omega: prev.omega.lerp(next.omega, f),
                     prop_mass: prev.prop_mass + (next.prop_mass - prev.prop_mass) * f,
+                    slosh_pos: prev.slosh_pos.lerp(next.slosh_pos, f),
+                    slosh_vel: prev.slosh_vel.lerp(next.slosh_vel, f),
                 };
                 let td = TouchdownState {
                     time: self.time + f * h,
@@ -203,8 +241,13 @@ impl Plant {
 
             self.state = next;
             self.time += h;
-            sum_f += specific_force_body(&params, &self.state, &inp);
+            let e = evaluate(&params, &self.state, &inp);
+            sum_f += e.specific_force;
             sum_w += self.state.omega;
+            if i + 1 == n {
+                let ms = params.mass_props(self.state.prop_mass).slosh.mass;
+                self.diagnostics = PlantDiagnostics::from_eval(&e, ms);
+            }
         }
         self.imu_truth = ImuTruth {
             specific_force: sum_f / n as f64,
@@ -224,13 +267,13 @@ mod tests {
             cd_area: 0.0,
             ..VehicleParams::default()
         };
-        let state = RigidState {
-            pos: Vec3::new(0.0, 0.0, z),
-            vel: Vec3::ZERO,
-            att: Quat::IDENTITY,
-            omega: Vec3::ZERO,
-            prop_mass: 100.0,
-        };
+        let state = RigidState::new(
+            Vec3::new(0.0, 0.0, z),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            100.0,
+        );
         Plant::new(
             params,
             state,
@@ -242,7 +285,8 @@ mod tests {
 
     #[test]
     fn touchdown_time_is_interpolated() {
-        let mut p = drop_plant(3.5 + 20.0);
+        let z_cm = VehicleParams::default().mass_props(100.0).com_station;
+        let mut p = drop_plant(z_cm + 20.0);
         let cmd = ActuatorCommand::default();
         let mut td = None;
         for _ in 0..1000 {

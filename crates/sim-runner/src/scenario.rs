@@ -94,8 +94,9 @@ pub fn vehicle_model(v: &VehicleParams, initial_mass: f64) -> VehicleModel {
         body_length: v.body_length,
         tank_radius: v.tank_radius,
         tank_length: v.tank_length,
-        gimbal_arm: v.gimbal_arm,
-        gear_height: v.gear_height,
+        dry_com_station: v.dry_com_station,
+        tank_bottom_station: v.tank_bottom_station,
+        gimbal_station: v.gimbal_station,
         cd_area: v.cd_area,
         gimbal_max: v.gimbal.max_angle,
         gimbal_rate: v.gimbal.max_rate,
@@ -111,6 +112,8 @@ pub fn fc_config(sensors: &SensorConfig) -> FcConfig {
         gnss_pos_sigma: sensors.gnss_pos_sigma,
         gnss_vel_sigma: sensors.gnss_vel_sigma,
         altimeter_sigma: sensors.altimeter_sigma,
+        magnetometer_sigma: sensors.magnetometer_sigma,
+        mag_field_world: sensors.mag_field_world,
         ..Default::default()
     };
     FcConfig {
@@ -131,13 +134,13 @@ impl Scenario {
     pub fn nominal(seed: u64) -> Scenario {
         let vehicle = VehicleParams::default();
         let sensors = SensorConfig::default();
-        let initial = RigidState {
-            pos: NOMINAL_POS,
-            vel: NOMINAL_VEL,
-            att: Quat::IDENTITY,
-            omega: Vec3::ZERO,
-            prop_mass: NOMINAL_PROP,
-        };
+        let initial = RigidState::new(
+            NOMINAL_POS,
+            NOMINAL_VEL,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            NOMINAL_PROP,
+        );
         Scenario {
             seed,
             index: 0,
@@ -200,13 +203,7 @@ impl Scenario {
             n3(&mut rng, rate_sd),
             n3(&mut rng, rate_sd),
         );
-        s.initial = RigidState {
-            pos,
-            vel,
-            att,
-            omega,
-            prop_mass: prop,
-        };
+        s.initial = RigidState::new(pos, vel, att, omega, prop);
 
         s.wind = WindProfile {
             speed_ref: rng.uniform(0.0, 10.0),
@@ -309,7 +306,7 @@ impl Scenario {
             }
             FaultKind::StuckGimbal => {
                 s.plant_faults.stuck_gimbal = Some(StuckGimbal {
-                    onset: 8.0,
+                    onset: 14.0,
                     axis: 0,
                 });
             }

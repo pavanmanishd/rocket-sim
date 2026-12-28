@@ -8,6 +8,7 @@
 // Index loops read most clearly in the dense linear-algebra kernels.
 #![allow(clippy::needless_range_loop)]
 
+pub mod atmos;
 pub mod config;
 pub mod control;
 pub mod ekf;

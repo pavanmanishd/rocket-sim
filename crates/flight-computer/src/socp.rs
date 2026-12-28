@@ -25,9 +25,9 @@
 use math3d::sqrt;
 
 pub const NV_MAX: usize = 132;
-pub const M_MAX: usize = 440;
+pub const M_MAX: usize = 512;
 pub const P_MAX: usize = 6;
-pub const BLOCK_MAX: usize = 200;
+pub const BLOCK_MAX: usize = 256;
 pub const RUN_MAX: usize = 1024;
 pub const VAL_MAX: usize = 12_288;
 pub const SOC_DIM_MAX: usize = 8;

@@ -1,8 +1,10 @@
 //! Replanning scheduler: golden-section search over the time of flight, one
 //! SOCP solve per control tick so the per-tick cost stays bounded.
 
-use crate::gfold::{Gfold, GfoldParams, InitialState, Plan};
+use crate::atmos::DragModel;
+use crate::gfold::{Gfold, GfoldParams, InitialState, Plan, N};
 use crate::socp::SolveStatus;
+use math3d::Vec3;
 
 const PHI: f64 = 0.618_033_988_749_894_9;
 
@@ -111,6 +113,10 @@ pub struct Guidance {
     best: Plan,
     active: Plan,
     has_plan: bool,
+    previous: Plan,
+    has_previous: bool,
+    drag: Option<DragModel>,
+    accel: [Vec3; N],
     cycle_active: bool,
     snapshot: InitialState,
     t_snap: f64,
@@ -129,6 +135,10 @@ impl Guidance {
             best: Plan::EMPTY,
             active: Plan::EMPTY,
             has_plan: false,
+            previous: Plan::EMPTY,
+            has_previous: false,
+            drag: None,
+            accel: [Vec3::ZERO; N],
             cycle_active: false,
             snapshot: InitialState {
                 pos: math3d::Vec3::ZERO,
@@ -161,6 +171,46 @@ impl Guidance {
             Some(&self.active)
         } else {
             None
+        }
+    }
+
+    /// The plan replaced by the most recent adoption (for blending references
+    /// across replans).
+    pub fn previous_plan(&self) -> Option<&Plan> {
+        if self.has_previous {
+            Some(&self.previous)
+        } else {
+            None
+        }
+    }
+
+    /// Enable drag feedforward: each candidate is planned with drag evaluated
+    /// along a straight-line reference from the snapshot state to the target.
+    pub fn set_drag_model(&mut self, drag: Option<DragModel>) {
+        self.drag = drag;
+    }
+
+    /// Fill `self.accel` with drag at the midpoint of each interval of a
+    /// candidate with time of flight `tf`. The reference velocity is linear
+    /// from the snapshot to the terminal velocity, the position its integral
+    /// and the mass linear at the planner's mean thrust. The profile depends
+    /// only on the snapshot and `tf`, never on earlier plans, so successive
+    /// replans cannot feed back into one another.
+    fn drag_profile(&mut self, tf: f64) {
+        self.accel = [Vec3::ZERO; N];
+        let Some(drag) = self.drag else { return };
+        let x0 = self.snapshot;
+        let p = &self.params;
+        let alpha = 1.0 / (p.isp * math3d::G0);
+        let mdot = alpha * 0.5 * (p.thrust_min + p.thrust_max);
+        let dt = tf / N as f64;
+        for k in 0..N {
+            let t = (k as f64 + 0.5) * dt;
+            let f = t / tf;
+            let v = x0.vel.lerp(p.target_vel, f);
+            let r = x0.pos + x0.vel * t + (p.target_vel - x0.vel) * (0.5 * t * f);
+            let m = (x0.mass - mdot * t).max(p.dry_mass);
+            self.accel[k] = drag.accel(r, v, m);
         }
     }
 
@@ -199,9 +249,11 @@ impl Guidance {
             return GuidanceEvent::Idle;
         }
         let tf = self.golden.next();
+        self.drag_profile(tf);
         let info = self.gfold.solve(
             &self.params,
             &self.snapshot,
+            &self.accel,
             tf,
             self.t_snap,
             &mut self.scratch,
@@ -235,6 +287,8 @@ impl Guidance {
         self.cycle_active = false;
         self.stats.cycles += 1;
         if self.best_found {
+            self.previous = self.active;
+            self.has_previous = self.has_plan;
             self.active = self.best;
             self.has_plan = true;
             self.stats.consecutive_failures = 0;
@@ -250,8 +304,7 @@ impl Guidance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfold::N;
-    use math3d::{exp, Vec3};
+    use math3d::exp;
     extern crate std;
     use std::boxed::Box;
 
@@ -262,6 +315,8 @@ mod tests {
             thrust_min: 0.33 * 40_000.0,
             thrust_max: 0.85 * 40_000.0,
             pointing_max: 20f64.to_radians(),
+            terminal_pointing_max: 20f64.to_radians(),
+            terminal_pointing_nodes: 0,
             glide_slope: 45f64.to_radians(),
             v_max: 100.0,
             glide_apex: Vec3::new(0.0, 0.0, 3.5),
@@ -308,7 +363,14 @@ mod tests {
         let mut gf = Box::new(Gfold::new());
         for dtf in [-0.5, 0.5] {
             let mut other = Plan::EMPTY;
-            gf.solve(&params(), &x0, plan.tf + dtf, 0.0, &mut other);
+            gf.solve(
+                &params(),
+                &x0,
+                &crate::gfold::NO_ACCEL,
+                plan.tf + dtf,
+                0.0,
+                &mut other,
+            );
             let worse =
                 other.terminal_error > params().terminal_tol || other.fuel >= plan.fuel - 0.5;
             assert!(

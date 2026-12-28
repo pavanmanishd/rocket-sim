@@ -2,13 +2,14 @@
 //! scheduling and thrust-vector control. `tick` performs no heap allocation
 //! and at most one SOCP solve.
 
+use crate::atmos::{air_density, DragModel};
 use crate::config::FcConfig;
 use crate::control::{attitude_control, limit_thrust_vector, ActuatorLimits};
 use crate::ekf::{Ekf, NavInit};
 use crate::fdir::{flags, GimbalMonitor, ThrustMonitor};
 use crate::gfold::{GfoldParams, InitialState, Plan};
 use crate::guidance::{Guidance, GuidanceEvent, GuidanceStats};
-use math3d::{clamp, exp, powf, Quat, Vec3, G0};
+use math3d::{clamp, exp, Quat, Vec3, G0};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImuMeas {
@@ -28,6 +29,8 @@ pub struct SensorFrame {
     pub imu: Option<ImuMeas>,
     pub altimeter: Option<f64>,
     pub gnss: Option<GnssMeas>,
+    /// Magnetometer: unit field direction in body axes.
+    pub magnetometer: Option<Vec3>,
     /// Gimbal resolver angles, rad.
     pub gimbal: [f64; 2],
     /// Landing-leg contact switches.
@@ -71,6 +74,8 @@ pub struct NavSolution {
     pub mass: f64,
     pub pos_sigma: f64,
     pub vel_sigma: f64,
+    /// Heading (rotation about world vertical) standard deviation, rad.
+    pub heading_sigma: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,12 +133,8 @@ pub struct FlightComputer {
     /// Thrust ceiling that keeps a stuck gimbal's disturbance torque within
     /// RCS authority, N.
     stuck_thrust_cap: f64,
-}
-
-/// Tropospheric ISA density used by the flight software's drag model.
-fn air_density(h: f64) -> f64 {
-    let h = clamp(h, 0.0, 11_000.0);
-    1.225 * powf(1.0 - 2.255_77e-5 * h, 4.255_88)
+    /// Time the current plan was adopted (start of the reference blend).
+    blend_start: f64,
 }
 
 impl FlightComputer {
@@ -148,16 +149,26 @@ impl FlightComputer {
             thrust_min: g.lower_margin * v.min_throttle * v.max_thrust,
             thrust_max: g.upper_margin * v.max_thrust,
             pointing_max: g.pointing_max,
+            terminal_pointing_max: g.terminal_pointing_max,
+            terminal_pointing_nodes: g.terminal_pointing_nodes,
             glide_slope: g.glide_slope,
             v_max: g.v_max,
-            glide_apex: cfg.pad + Vec3::new(0.0, 0.0, v.gear_height),
-            target_pos: cfg.pad + Vec3::new(0.0, 0.0, v.gear_height + g.gate_height),
+            glide_apex: cfg.pad + Vec3::new(0.0, 0.0, v.com_station(v.initial_mass)),
+            target_pos: cfg.pad
+                + Vec3::new(0.0, 0.0, v.com_station(v.initial_mass) + g.gate_height),
             target_vel: Vec3::new(0.0, 0.0, -g.gate_speed),
             terminal_weight: g.terminal_weight,
             tilt_weight: g.tilt_weight,
             terminal_tol: g.terminal_tol,
         };
         let f = cfg.fdir;
+        let mut guidance = Guidance::new(params);
+        if g.drag_feedforward {
+            guidance.set_drag_model(Some(DragModel {
+                cd_area: v.cd_area,
+                ground_z: cfg.pad.z,
+            }));
+        }
         FlightComputer {
             cfg,
             tick: 0,
@@ -179,7 +190,7 @@ impl FlightComputer {
                 f.gimbal_threshold,
                 f.gimbal_persistence,
             ),
-            guidance: Guidance::new(params),
+            guidance,
             since_gnss: 0.0,
             since_alt: 0.0,
             imu_ok: true,
@@ -188,6 +199,7 @@ impl FlightComputer {
             replan_wide: false,
             thrust_dir: init.att.rotate(Vec3::Z),
             stuck_thrust_cap: f64::INFINITY,
+            blend_start: f64::NEG_INFINITY,
         }
     }
 
@@ -204,7 +216,9 @@ impl FlightComputer {
     }
 
     fn pad_com(&self) -> Vec3 {
-        self.cfg.pad + Vec3::new(0.0, 0.0, self.cfg.vehicle.gear_height)
+        // Touchdown CoM height for the current mass (the CoM rises as
+        // propellant burns).
+        self.cfg.pad + Vec3::new(0.0, 0.0, self.cfg.vehicle.com_station(self.mass))
     }
 
     /// Thrust efficiency used for capability bounds (never above nominal).
@@ -232,6 +246,8 @@ impl FlightComputer {
             thrust_min: g.lower_margin * v.min_throttle * eta * v.max_thrust,
             thrust_max: (g.upper_margin * eta * v.max_thrust).min(t_avail),
             pointing_max: g.pointing_max,
+            terminal_pointing_max: g.terminal_pointing_max,
+            terminal_pointing_nodes: g.terminal_pointing_nodes,
             glide_slope: g.glide_slope,
             v_max: g.v_max,
             glide_apex: self.pad_com(),
@@ -294,6 +310,9 @@ impl FlightComputer {
             self.since_alt = 0.0;
         } else {
             self.since_alt += dt;
+        }
+        if let Some(m) = input.magnetometer {
+            self.ekf.update_magnetometer(m);
         }
 
         let pos = self.ekf.pos;
@@ -376,6 +395,9 @@ impl FlightComputer {
                 }
             }
             event = self.guidance.step();
+            if event == GuidanceEvent::Adopted {
+                self.blend_start = t;
+            }
             if event == GuidanceEvent::Failed {
                 self.replan_wide = true;
             }
@@ -409,7 +431,20 @@ impl FlightComputer {
             FlightMode::PoweredDescent => {
                 let accel = match self.guidance.plan() {
                     Some(plan) => {
-                        let (r_ref, v_ref, u_ref) = plan.reference(t);
+                        let (mut r_ref, mut v_ref, mut u_ref) = plan.reference(t);
+                        // Blend from the replaced plan so replans do not step the
+                        // throttle or attitude command.
+                        let blend = self.cfg.guidance.blend_time;
+                        if let Some(prev) = self.guidance.previous_plan() {
+                            let x = (t - self.blend_start) / blend;
+                            if blend > 0.0 && (0.0..1.0).contains(&x) {
+                                let b = x * x * (3.0 - 2.0 * x);
+                                let (r0, v0, u0) = prev.reference(t);
+                                r_ref = r0.lerp(r_ref, b);
+                                v_ref = v0.lerp(v_ref, b);
+                                u_ref = u0.lerp(u_ref, b);
+                            }
+                        }
                         u_ref + (r_ref - pos) * c.k_pos + (v_ref - vel) * c.k_vel
                     }
                     None => gvec,
@@ -440,7 +475,7 @@ impl FlightComputer {
             );
             let thrust_now = (eta_map * self.thrust_model).max(1.0);
             let limits = ActuatorLimits {
-                gimbal_arm: v.gimbal_arm,
+                gimbal_arm: v.gimbal_arm(self.mass),
                 gimbal_max: v.gimbal_max * 0.95,
                 rcs_max: v.rcs_max,
             };
@@ -487,8 +522,12 @@ impl FlightComputer {
                 // Gimbal x makes torque about body y, gimbal y about body x.
                 let rcs = if axis == 0 { v.rcs_max.y } else { v.rcs_max.x };
                 let s = math3d::abs(math3d::sin(input.gimbal[axis]));
-                let cap = 0.9 * rcs / (v.gimbal_arm * s.max(1e-9));
-                self.stuck_thrust_cap = self.stuck_thrust_cap.min(cap);
+                let cap = 0.9 * rcs / (v.gimbal_arm(self.mass) * s.max(1e-9));
+                // A ceiling below the minimum thrust cannot be honoured; then
+                // keep full braking authority and let the RCS do what it can.
+                if cap > v.min_throttle * self.eta_capability() * v.max_thrust * 1.05 {
+                    self.stuck_thrust_cap = self.stuck_thrust_cap.min(cap);
+                }
                 self.replan_request = true;
                 self.replan_wide = true;
             }
@@ -535,6 +574,7 @@ impl FlightComputer {
                 gyro_bias: self.ekf.gyro_bias,
                 mass: self.mass,
                 pos_sigma: self.ekf.pos_sigma(),
+                heading_sigma: self.ekf.heading_sigma(),
                 vel_sigma: self.ekf.vel_sigma(),
             },
             guidance: GuidanceTelemetry {
@@ -567,8 +607,13 @@ impl FlightComputer {
         }
     }
 
-    /// Constant-rate vertical descent: descend at `-(v_td + k_h h)` capped at
-    /// `v_cap`, null horizontal velocity and (if `k_pxy > 0`) hold the pad.
+    /// Terminal / safe-mode descent law. Vertical: descend at
+    /// `-(v_td + k_h h)`, capped at `v_cap`. Horizontal: track a velocity
+    /// toward the pad, `v_h,ref = k_pxy e` saturated at
+    /// `min(v_h_max, 0.25 + 0.15 h)` (with
+    /// `k_pxy = 0`, simply null the horizontal velocity). While still more than
+    /// `slow_radius` from the pad close to the ground, the descent slows so the
+    /// vehicle translates before it touches down.
     fn vertical_descent_accel(
         &self,
         pos: Vec3,
@@ -578,15 +623,26 @@ impl FlightComputer {
         k_pxy: f64,
     ) -> Vec3 {
         let c = self.cfg.control;
-        let v_ref = -clamp(
+        let mut v_ref = -clamp(
             c.v_touchdown + c.k_h * height.max(0.0),
             c.v_touchdown,
             v_cap,
         );
         let e = self.cfg.pad - pos;
+        let mut vh_ref = Vec3::new(k_pxy * e.x, k_pxy * e.y, 0.0);
+        // Taper the translation speed near the ground so touchdown happens
+        // well inside the horizontal-speed limit.
+        let vh_cap = clamp(0.25 + 0.15 * height.max(0.0), 0.25, c.v_h_max);
+        let n = vh_ref.norm();
+        if n > vh_cap {
+            vh_ref = vh_ref * (vh_cap / n);
+        }
+        if k_pxy > 0.0 && e.horizontal_norm() > c.slow_radius && height < c.slow_height {
+            v_ref = v_ref.max(-c.v_slow);
+        }
         Vec3::new(
-            k_pxy * e.x - c.k_dxy * vel.x,
-            k_pxy * e.y - c.k_dxy * vel.y,
+            c.k_dxy * (vh_ref.x - vel.x),
+            c.k_dxy * (vh_ref.y - vel.y),
             G0 + c.k_vz * (v_ref - vel.z),
         )
     }

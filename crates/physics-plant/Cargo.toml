@@ -4,6 +4,7 @@ description = "6-DOF rigid-body rocket plant: dynamics, atmosphere, wind, actuat
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 math3d = { path = "../math3d" }

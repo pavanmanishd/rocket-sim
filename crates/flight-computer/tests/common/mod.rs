@@ -13,13 +13,13 @@ pub const THROTTLE0: f64 = 0.55;
 
 pub fn setup() -> (Box<FlightComputer>, Plant, SensorSuite) {
     let v = VehicleParams::default();
-    let initial = RigidState {
-        pos: Vec3::new(200.0, -150.0, 1500.0),
-        vel: Vec3::new(-12.0, 10.0, -60.0),
-        att: Quat::IDENTITY,
-        omega: Vec3::ZERO,
-        prop_mass: 500.0,
-    };
+    let initial = RigidState::new(
+        Vec3::new(200.0, -150.0, 1500.0),
+        Vec3::new(-12.0, 10.0, -60.0),
+        Quat::IDENTITY,
+        Vec3::ZERO,
+        500.0,
+    );
     let sensors = SensorConfig::default();
     let cfg = FcConfig {
         dt: 0.01,
@@ -34,8 +34,9 @@ pub fn setup() -> (Box<FlightComputer>, Plant, SensorSuite) {
             body_length: v.body_length,
             tank_radius: v.tank_radius,
             tank_length: v.tank_length,
-            gimbal_arm: v.gimbal_arm,
-            gear_height: v.gear_height,
+            dry_com_station: v.dry_com_station,
+            tank_bottom_station: v.tank_bottom_station,
+            gimbal_station: v.gimbal_station,
             cd_area: v.cd_area,
             gimbal_max: v.gimbal.max_angle,
             gimbal_rate: v.gimbal.max_rate,
@@ -83,6 +84,7 @@ pub fn frame(r: &SensorReadings) -> SensorFrame {
             pos: g.pos,
             vel: g.vel,
         }),
+        magnetometer: r.magnetometer,
         gimbal: r.gimbal,
         contact: r.contact,
     }

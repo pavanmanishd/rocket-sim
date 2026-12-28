@@ -1,5 +1,6 @@
-//! Flight-computer sensors: IMU, radar altimeter, GNSS-like fixes and gimbal
-//! position feedback, with seeded noise and scheduled dropout windows.
+//! Flight-computer sensors: IMU, radar altimeter, GNSS-like fixes,
+//! magnetometer and gimbal position feedback, with seeded noise and scheduled
+//! dropout windows.
 
 use crate::plant::Plant;
 use crate::rng::Rng;
@@ -10,6 +11,7 @@ pub enum SensorKind {
     Imu,
     Altimeter,
     Gnss,
+    Magnetometer,
 }
 
 /// Interval `[start, end)` during which a sensor delivers nothing.
@@ -35,9 +37,17 @@ pub struct SensorConfig {
     pub gnss_pos_sigma: Vec3,
     pub gnss_vel_sigma: f64,
     pub gnss_divider: u32,
+    /// Magnetometer: unit field direction in body axes, per-axis noise (1 sigma).
+    pub magnetometer_sigma: f64,
+    pub magnetometer_divider: u32,
+    /// Local geomagnetic field direction (unit, ENU).
+    pub mag_field_world: Vec3,
     /// Gimbal resolver noise (1 sigma), rad.
     pub gimbal_sigma: f64,
 }
+
+/// Unit geomagnetic field at a mid-northern-latitude site (about 62 deg dip).
+pub const MAG_FIELD_ENU: Vec3 = Vec3::new(0.0, 0.469_472, -0.882_948);
 
 impl Default for SensorConfig {
     fn default() -> Self {
@@ -50,6 +60,9 @@ impl Default for SensorConfig {
             gnss_pos_sigma: Vec3::new(0.8, 0.8, 1.2),
             gnss_vel_sigma: 0.05,
             gnss_divider: 20,
+            magnetometer_sigma: 0.005,
+            magnetometer_divider: 10,
+            mag_field_world: MAG_FIELD_ENU,
             gimbal_sigma: 2e-4,
         }
     }
@@ -75,6 +88,8 @@ pub struct SensorReadings {
     /// CoM height above the pad plane (lever arm compensated), m.
     pub altimeter: Option<f64>,
     pub gnss: Option<GnssFix>,
+    /// Unit magnetic field direction in body axes.
+    pub magnetometer: Option<Vec3>,
     pub gimbal: [f64; 2],
     /// Landing-leg contact switches.
     pub contact: bool,
@@ -147,6 +162,19 @@ impl SensorSuite {
             None
         };
 
+        let magnetometer = if tick.is_multiple_of(c.magnetometer_divider as u64)
+            && !self.is_dropped(SensorKind::Magnetometer, t)
+        {
+            let sd = Vec3::new(
+                c.magnetometer_sigma,
+                c.magnetometer_sigma,
+                c.magnetometer_sigma,
+            );
+            Some(s.att.rotate_inv(c.mag_field_world) + self.rng.normal_vec3(sd))
+        } else {
+            None
+        };
+
         let g = plant.gimbal.angle;
         let gimbal = [
             g[0] + self.rng.normal(0.0, c.gimbal_sigma),
@@ -157,6 +185,7 @@ impl SensorSuite {
             imu,
             altimeter,
             gnss,
+            magnetometer,
             gimbal,
             contact: plant.touchdown.is_some(),
         }
@@ -170,13 +199,13 @@ mod tests {
     use math3d::Quat;
 
     fn plant() -> Plant {
-        let state = RigidState {
-            pos: Vec3::new(10.0, -5.0, 800.0),
-            vel: Vec3::new(1.0, 2.0, -30.0),
-            att: Quat::IDENTITY,
-            omega: Vec3::new(0.01, 0.0, 0.0),
-            prop_mass: 300.0,
-        };
+        let state = RigidState::new(
+            Vec3::new(10.0, -5.0, 800.0),
+            Vec3::new(1.0, 2.0, -30.0),
+            Quat::from_axis_angle(Vec3::Z, 0.3),
+            Vec3::new(0.01, 0.0, 0.0),
+            300.0,
+        );
         Plant::new(
             VehicleParams::default(),
             state,
@@ -208,6 +237,9 @@ mod tests {
         }
         assert_eq!(n_alt, n / 5);
         assert_eq!(n_gnss, n / 20);
+        let m = s.sample(0, &p).magnetometer.unwrap();
+        let expect = p.state.att.rotate_inv(MAG_FIELD_ENU);
+        assert!((m - expect).norm() < 0.03);
         let mean_gyro = sum_gyro / n as f64;
         assert!((mean_gyro - (bias + Vec3::new(0.01, 0.0, 0.0))).norm() < 5e-5);
         let alt_sd = (sum_alt_err2 / n_alt as f64).sqrt();

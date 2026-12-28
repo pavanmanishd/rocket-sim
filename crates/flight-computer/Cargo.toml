@@ -4,6 +4,7 @@ description = "no_std, allocation-free 100 Hz flight software: EKF, G-FOLD guida
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 math3d = { path = "../math3d" }

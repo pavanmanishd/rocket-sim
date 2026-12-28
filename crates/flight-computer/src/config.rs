@@ -6,6 +6,8 @@ use crate::control::AttitudeGains;
 use crate::ekf::EkfConfig;
 use math3d::{Vec3, G0};
 
+/// Vehicle knowledge. Axial positions are body stations measured up from
+/// the landing-gear plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleModel {
     pub dry_mass: f64,
@@ -17,10 +19,11 @@ pub struct VehicleModel {
     pub min_throttle: f64,
     pub body_radius: f64,
     pub body_length: f64,
+    pub dry_com_station: f64,
     pub tank_radius: f64,
+    pub tank_bottom_station: f64,
     pub tank_length: f64,
-    pub gimbal_arm: f64,
-    pub gear_height: f64,
+    pub gimbal_station: f64,
     pub cd_area: f64,
     pub gimbal_max: f64,
     pub gimbal_rate: f64,
@@ -34,17 +37,38 @@ impl VehicleModel {
         1.0 / (self.isp * G0)
     }
 
-    /// Principal inertia for total mass `mass` (same cylinder model as the plant).
-    pub fn inertia(&self, mass: f64) -> Vec3 {
-        let m = self.dry_mass;
-        let r2 = self.body_radius * self.body_radius;
-        let ixx_dry = m * (3.0 * r2 + self.body_length * self.body_length) / 12.0;
-        let izz_dry = 0.5 * m * r2;
+    fn propellant(&self, mass: f64) -> (f64, f64, f64) {
         let mp = (mass - self.dry_mass).max(0.0);
-        let lp = self.tank_length * (mp / self.prop_capacity).clamp(0.0, 1.0);
+        let h = self.tank_length * (mp / self.prop_capacity).clamp(0.0, 1.0);
+        (mp, h, self.tank_bottom_station + 0.5 * h)
+    }
+
+    /// CoM station for total mass `mass` (propellant settled, slosh at rest).
+    pub fn com_station(&self, mass: f64) -> f64 {
+        let (mp, _, zp) = self.propellant(mass);
+        (self.dry_mass * self.dry_com_station + mp * zp) / (self.dry_mass + mp)
+    }
+
+    /// Lever arm from the gimbal pivot up to the CoM, m.
+    pub fn gimbal_arm(&self, mass: f64) -> f64 {
+        self.com_station(mass) - self.gimbal_station
+    }
+
+    /// Principal inertia about the CoM for total mass `mass` (cylinder model
+    /// with parallel-axis terms, slosh lumped with the propellant).
+    pub fn inertia(&self, mass: f64) -> Vec3 {
+        let md = self.dry_mass;
+        let (mp, h, zp) = self.propellant(mass);
+        let zc = self.com_station(mass);
+        let r2 = self.body_radius * self.body_radius;
         let rt2 = self.tank_radius * self.tank_radius;
-        let ixx_p = mp * (3.0 * rt2 + lp * lp) / 12.0;
-        Vec3::new(ixx_dry + ixx_p, ixx_dry + ixx_p, izz_dry + 0.5 * mp * rt2)
+        let dd = self.dry_com_station - zc;
+        let dp = zp - zc;
+        let ixx = md * (3.0 * r2 + self.body_length * self.body_length) / 12.0
+            + md * dd * dd
+            + mp * (3.0 * rt2 + h * h) / 12.0
+            + mp * dp * dp;
+        Vec3::new(ixx, ixx, 0.5 * md * r2 + 0.5 * mp * rt2)
     }
 }
 
@@ -67,11 +91,17 @@ pub struct GuidanceConfig {
     pub upper_margin: f64,
     pub lower_margin: f64,
     pub pointing_max: f64,
+    pub terminal_pointing_max: f64,
+    pub terminal_pointing_nodes: usize,
     pub glide_slope: f64,
     pub v_max: f64,
     /// Terminal gate above the touchdown point and the speed through it.
     pub gate_height: f64,
     pub gate_speed: f64,
+    /// Blend from the previous plan to a newly adopted one over this time, s.
+    pub blend_time: f64,
+    /// Plan with drag evaluated along the previous plan.
+    pub drag_feedforward: bool,
     pub terminal_weight: f64,
     pub tilt_weight: f64,
     pub terminal_tol: f64,
@@ -91,12 +121,16 @@ impl Default for GuidanceConfig {
             upper_margin: 0.85,
             lower_margin: 1.1,
             pointing_max: 20f64.to_radians(),
+            terminal_pointing_max: 3f64.to_radians(),
+            terminal_pointing_nodes: 5,
             glide_slope: 45f64.to_radians(),
             v_max: 100.0,
             gate_height: 15.0,
             gate_speed: 4.0,
+            blend_time: 0.4,
+            drag_feedforward: true,
             terminal_weight: 10.0,
-            tilt_weight: 1.0,
+            tilt_weight: 3.0,
             terminal_tol: 0.05,
         }
     }
@@ -121,6 +155,13 @@ pub struct ControlConfig {
     pub k_vz: f64,
     pub k_pxy: f64,
     pub k_dxy: f64,
+    /// Horizontal speed limit toward the pad in terminal descent, m/s.
+    pub v_h_max: f64,
+    /// Below `slow_height` and farther than `slow_radius` from the pad, cap
+    /// the descent rate at `v_slow`, m and m/s.
+    pub slow_height: f64,
+    pub slow_radius: f64,
+    pub v_slow: f64,
 }
 
 impl Default for ControlConfig {
@@ -129,7 +170,7 @@ impl Default for ControlConfig {
             k_pos: 0.15,
             k_vel: 0.6,
             attitude: AttitudeGains::default(),
-            max_direction_rate: 10f64.to_radians(),
+            max_direction_rate: 15f64.to_radians(),
             tilt_max_descent: 25f64.to_radians(),
             tilt_max_terminal: 8f64.to_radians(),
             v_touchdown: 1.0,
@@ -137,8 +178,12 @@ impl Default for ControlConfig {
             v_cap_terminal: 6.0,
             v_cap_abort: 20.0,
             k_vz: 1.5,
-            k_pxy: 0.15,
+            k_pxy: 0.5,
             k_dxy: 0.9,
+            v_h_max: 1.2,
+            slow_height: 6.0,
+            slow_radius: 1.0,
+            v_slow: 0.5,
         }
     }
 }

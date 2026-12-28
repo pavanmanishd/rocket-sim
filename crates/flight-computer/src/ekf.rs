@@ -6,8 +6,12 @@
 //!
 //! The IMU drives propagation: specific force rotated to world plus gravity
 //! integrates velocity/position; bias-corrected gyro integrates attitude.
-//! GNSS position/velocity and the altimeter are fused with sequential scalar
-//! updates (no matrix inversion) behind a chi-square innovation gate.
+//! GNSS position/velocity, the altimeter and the magnetometer are fused with
+//! sequential scalar updates (no matrix inversion) behind an innovation gate.
+//! The magnetometer measures the unit field direction in body axes,
+//! `m_b = R^T m_w`, with sensitivity `d m_b / d dtheta = [m_b x]`; it makes
+//! heading (rotation about the thrust axis) observable, which accelerometer
+//! aiding alone does not when the specific force is nearly vertical.
 
 use math3d::{sqrt, Mat3, Quat, Vec3, G0};
 
@@ -29,6 +33,10 @@ pub struct EkfConfig {
     pub gate_sigma: f64,
     /// Process-noise inflation while coasting on a held IMU sample.
     pub imu_dropout_inflation: f64,
+    /// Magnetometer per-axis noise on the unit field direction.
+    pub magnetometer_sigma: f64,
+    /// Local geomagnetic field direction (unit, ENU).
+    pub mag_field_world: Vec3,
 }
 
 impl Default for EkfConfig {
@@ -42,6 +50,8 @@ impl Default for EkfConfig {
             altimeter_sigma: 0.3,
             gate_sigma: 5.0,
             imu_dropout_inflation: 25.0,
+            magnetometer_sigma: 0.005,
+            mag_field_world: Vec3::new(0.0, 0.469_472, -0.882_948),
         }
     }
 }
@@ -166,19 +176,37 @@ impl Ekf {
     /// Scalar update for a measurement of error-state component `idx`
     /// (H = unit row). Returns false if gated out.
     fn scalar_update(&mut self, idx: usize, innovation: f64, var: f64) -> bool {
-        let s = self.p[idx][idx] + var;
+        let mut h = [0.0; NX];
+        h[idx] = 1.0;
+        self.row_update(&h, innovation, var)
+    }
+
+    /// Scalar update with a general measurement row `h`. Returns false if
+    /// gated out.
+    fn row_update(&mut self, h: &[f64; NX], innovation: f64, var: f64) -> bool {
+        let mut ph = [0.0; NX];
+        for i in 0..NX {
+            let mut acc = 0.0;
+            for j in 0..NX {
+                acc += self.p[i][j] * h[j];
+            }
+            ph[i] = acc;
+        }
+        let mut s = var;
+        for i in 0..NX {
+            s += h[i] * ph[i];
+        }
         if innovation * innovation > self.cfg.gate_sigma * self.cfg.gate_sigma * s {
             self.rejected += 1;
             return false;
         }
         let mut k = [0.0; NX];
         for i in 0..NX {
-            k[i] = self.p[i][idx] / s;
+            k[i] = ph[i] / s;
         }
-        let prow = self.p[idx];
         for i in 0..NX {
             for j in 0..NX {
-                self.p[i][j] -= k[i] * prow[j];
+                self.p[i][j] -= k[i] * ph[j];
             }
         }
         // Keep P symmetric.
@@ -226,6 +254,35 @@ impl Ekf {
     pub fn update_altimeter(&mut self, alt: f64) -> bool {
         let s = self.cfg.altimeter_sigma;
         self.scalar_update(2, alt - self.pos.z, s * s)
+    }
+
+    /// Fuse a magnetometer sample (unit field direction in body axes).
+    pub fn update_magnetometer(&mut self, m_meas: Vec3) -> u32 {
+        let var = self.cfg.magnetometer_sigma * self.cfg.magnetometer_sigma;
+        let mut used = 0;
+        for i in 0..3 {
+            let m_hat = self.att.rotate_inv(self.cfg.mag_field_world);
+            let sk = Mat3::skew(m_hat);
+            let mut h = [0.0; NX];
+            h[6..9].copy_from_slice(&sk.m[i]);
+            if self.row_update(&h, m_meas[i] - m_hat[i], var) {
+                used += 1;
+            }
+        }
+        used
+    }
+
+    /// Standard deviation of heading (rotation about world vertical), rad.
+    pub fn heading_sigma(&self) -> f64 {
+        let b = self.att.rotate_inv(Vec3::Z);
+        let bv = [b.x, b.y, b.z];
+        let mut acc = 0.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                acc += bv[i] * self.p[6 + i][6 + j] * bv[j];
+            }
+        }
+        sqrt(acc.max(0.0))
     }
 
     /// RMS position standard deviation (sqrt of the position covariance trace).
@@ -423,5 +480,52 @@ mod tests {
         assert!(!ekf.update_altimeter(180.0));
         assert_eq!(ekf.rejected, 1);
         assert!(ekf.update_altimeter(100.5));
+    }
+
+    #[test]
+    fn magnetometer_makes_heading_observable() {
+        // Hovering, upright, 3 deg heading error: accelerometer aiding cannot see
+        // rotation about the (vertical) thrust axis, the magnetometer can.
+        let truth = Quat::from_axis_angle(Vec3::Z, 0.4);
+        let init = NavInit {
+            pos: Vec3::new(0.0, 0.0, 500.0),
+            vel: Vec3::ZERO,
+            att: (truth * Quat::from_axis_angle(Vec3::Z, 3f64.to_radians())).normalized(),
+            pos_sigma: 1.0,
+            vel_sigma: 0.1,
+            att_sigma: 0.06,
+            gyro_bias_sigma: 0.001,
+        };
+        let cfg = EkfConfig::default();
+        let mut rng = Lcg(5);
+        let yaw_err = |e: &Ekf| {
+            let q = e.att.conj() * truth;
+            2.0 * math3d::atan2(q.z, q.w)
+        };
+        let mut with = Ekf::new(cfg, &init);
+        let mut without = Ekf::new(cfg, &init);
+        let s0 = with.heading_sigma();
+        for k in 1..=2000 {
+            let f = Vec3::new(0.0, 0.0, G0) + rng.vec(0.03);
+            let w = rng.vec(0.001);
+            for e in [&mut with, &mut without] {
+                e.propagate(Some((f, w)), 0.01);
+                if k % 20 == 0 {
+                    e.update_gnss(Vec3::new(0.0, 0.0, 500.0), Vec3::ZERO);
+                }
+            }
+            if k % 10 == 0 {
+                let m = truth.rotate_inv(cfg.mag_field_world) + rng.vec(cfg.magnetometer_sigma);
+                with.update_magnetometer(m);
+            }
+        }
+        assert!(
+            yaw_err(&with).abs() < 0.3f64.to_radians(),
+            "{}",
+            yaw_err(&with)
+        );
+        assert!(yaw_err(&without).abs() > 2.5f64.to_radians());
+        assert!(with.heading_sigma() < 0.1 * s0);
+        assert!(without.heading_sigma() > 0.8 * s0);
     }
 }
