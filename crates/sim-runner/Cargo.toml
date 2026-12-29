@@ -10,6 +10,8 @@ rust-version.workspace = true
 math3d = { path = "../math3d" }
 physics-plant = { path = "../physics-plant" }
 flight-computer = { path = "../flight-computer" }
+libc.workspace = true
+supervisor = { path = "../supervisor" }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

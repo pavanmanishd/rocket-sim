@@ -49,6 +49,7 @@ fn main() {
     );
 
     let (mut fc, mut plant, mut sensors) = common::setup();
+    let mut ckpt_buf = [0u8; flight_computer::CHECKPOINT_SIZE];
     let mut ticks = 0u64;
     let mut solves = 0u32;
     let mut landed = false;
@@ -58,7 +59,9 @@ fn main() {
 
         ARMED.store(true, Ordering::SeqCst);
         let out = fc.tick(&frame);
+        let ckpt_len = fc.save_checkpoint(&mut ckpt_buf);
         ARMED.store(false, Ordering::SeqCst);
+        debug_assert!(ckpt_len > 0);
 
         ticks += 1;
         solves = out.guidance.stats.solves;

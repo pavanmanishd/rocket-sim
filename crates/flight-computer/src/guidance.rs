@@ -10,6 +10,36 @@ const PHI: f64 = 0.618_033_988_749_894_9;
 
 /// Incremental golden-section minimizer over `[lo, hi]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GoldenState {
+    pub lo: f64,
+    pub hi: f64,
+    pub c: f64,
+    pub d: f64,
+    pub fc: f64,
+    pub fd: f64,
+    pub have_c: bool,
+    pub have_d: bool,
+    pub pending_c: bool,
+}
+
+pub(crate) struct GuidanceCheckpoint<'a> {
+    pub active: &'a Plan,
+    pub has_plan: bool,
+    pub previous: &'a Plan,
+    pub has_previous: bool,
+    pub best: &'a Plan,
+    pub drag: Option<DragModel>,
+    pub cycle_active: bool,
+    pub snapshot: InitialState,
+    pub t_snap: f64,
+    pub params: &'a GfoldParams,
+    pub golden: GoldenState,
+    pub evals_left: u32,
+    pub best_found: bool,
+    pub stats: GuidanceStats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Golden {
     lo: f64,
     hi: f64,
@@ -163,6 +193,83 @@ impl Guidance {
                 last_iterations: 0,
                 total_iterations: 0,
             },
+        }
+    }
+
+    pub(crate) fn checkpoint_parts(&self) -> GuidanceCheckpoint<'_> {
+        GuidanceCheckpoint {
+            active: &self.active,
+            has_plan: self.has_plan,
+            previous: &self.previous,
+            has_previous: self.has_previous,
+            best: &self.best,
+            drag: self.drag,
+            cycle_active: self.cycle_active,
+            snapshot: self.snapshot,
+            t_snap: self.t_snap,
+            params: &self.params,
+            golden: GoldenState {
+                lo: self.golden.lo,
+                hi: self.golden.hi,
+                c: self.golden.c,
+                d: self.golden.d,
+                fc: self.golden.fc,
+                fd: self.golden.fd,
+                have_c: self.golden.have_c,
+                have_d: self.golden.have_d,
+                pending_c: self.golden.pending_c,
+            },
+            evals_left: self.evals_left,
+            best_found: self.best_found,
+            stats: self.stats,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_checkpoint(
+        active: Plan,
+        has_plan: bool,
+        previous: Plan,
+        has_previous: bool,
+        best: Plan,
+        drag: Option<DragModel>,
+        cycle_active: bool,
+        snapshot: InitialState,
+        t_snap: f64,
+        params: GfoldParams,
+        golden: GoldenState,
+        evals_left: u32,
+        best_found: bool,
+        stats: GuidanceStats,
+    ) -> Self {
+        Guidance {
+            gfold: Gfold::new(),
+            scratch: Plan::EMPTY,
+            best,
+            active,
+            has_plan,
+            previous,
+            has_previous,
+            drag,
+            accel: [Vec3::ZERO; N],
+            cycle_active,
+            snapshot,
+            t_snap,
+            params,
+            golden: Golden {
+                lo: golden.lo,
+                hi: golden.hi,
+                c: golden.c,
+                d: golden.d,
+                fc: golden.fc,
+                fd: golden.fd,
+                have_c: golden.have_c,
+                have_d: golden.have_d,
+                pending_c: golden.pending_c,
+            },
+            evals_left,
+            best_found,
+            stats,
         }
     }
 

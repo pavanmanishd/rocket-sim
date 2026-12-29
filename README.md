@@ -49,6 +49,7 @@ opens without a server.
 | `crates/flight-computer` | `#![no_std]` flight software: EKF, G-FOLD guidance, SOCP solver, TVC/attitude control, fault detection, mode logic |
 | `crates/sim-runner` | closed loop, scenarios and dispersions, JSON-lines telemetry, Monte Carlo, metrics, CLI |
 | `crates/viewer` | replay viewer: validates sim-runner output and serves a self-contained web page from a std-only HTTP server |
+| `crates/supervisor` | Linux/POSIX out-of-process flight-computer node (`fc-node`), watchdog supervisor (`fc-supervisor`), CRC-32 binary link protocol, double-buffered `/dev/shm` checkpoint store, and mmap atomic heartbeat |
 
 `math3d` is a small fourth crate so the plant and the flight software share one
 vetted quaternion implementation without either depending on the other.
@@ -560,6 +561,155 @@ criteria were not changed.
 CPU time works out to about 1 s per run, roughly 3.4 ms per SOCP solve. Wall-clock
 latency on solve ticks is higher because the cores were shared; the maxima are
 preemption by other processes.
+
+## Fault-tolerant supervision & checkpointing (`supervisor`)
+
+On Linux/POSIX hosts, the flight computer can run out-of-process as `fc-node`,
+supervised by a separate `fc-supervisor` watchdog process while `sim-runner`
+runs the 6-DOF plant and exchanges binary frames over a local Unix datagram
+socket.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    Plant["sim-runner (physics-plant)<br/>100 Hz frame-locked loop<br/>hold-last-cmd on timeout"]
+    FC["fc-node (flight-computer)<br/>no_std zero-alloc tick<br/>+ pwrite checkpoint"]
+    Sup["fc-supervisor (watchdog)<br/>waitpid(WNOHANG) + 1 ms poll<br/>restart rate limit -> abort"]
+    Ckpt[("/dev/shm/ckpt_{0,1}.bin<br/>double-buffered RFCK + CRC-32")]
+    HB[("/dev/shm/hb.shm<br/>mmap AtomicU64 heartbeat")]
+
+    Plant -- "SensorPacket (176 B, CRC-32)" --> FC
+    FC -- "ActuatorPacket (328 B, CRC-32)" --> Plant
+    FC -- "alternating slot pwrite" --> Ckpt
+    FC -- "10 ns atomic beat" --> HB
+    Sup -- "poll heartbeat_ns & state" --> HB
+    Sup -- "SIGKILL / spawn --restore" --> FC
+    Ckpt -. "restore highest valid seq" .-> FC
+```
+
+- **Process isolation:** three OS processes (`sim-runner` plant, `fc-supervisor`,
+  `fc-node`). When no actuator frame arrives within `frame_timeout_ms` (15 ms),
+  the plant holds the last actuator command and steps the physics by 10 ms,
+  matching real latch-and-hold hardware.
+- **Resync:** when a restarted `fc-node` receives a sensor frame ahead of its
+  restored tick counter, `FlightComputer::resync_missed_ticks` dead-reckons the
+  EKF and propellant mass across the short outage (zero allocations) so plan
+  evaluation stays aligned to plant time.
+
+### Link frame format (`RFSP` v1)
+
+All multi-byte fields are little-endian. Every frame starts with
+`magic = "RFSP"` (4 B), `version = 1` (u16), `kind` (u8), `pad` (u8),
+`seq` (u64), `timestamp_ns` (u64) and ends with an IEEE 802.3 CRC-32 (u32) over
+all preceding bytes.
+
+| frame | kind | size | payload |
+|---|---|---|---|
+| `SensorPacket` | 1 | 176 B | presence/control flags, IMU accel/gyro, altimeter, GNSS pos/vel, magnetometer, gimbal resolvers |
+| `ActuatorPacket` | 2 | 328 B | throttle, gimbal, RCS, mode, abort reason, fault bits, restore/fallback flags, `fc_tick`, `restored_seq`, nav & guidance telemetry |
+| `ShutdownPacket` | 3 | 28 B | header + CRC-32 for clean teardown |
+
+Corrupt frames fail CRC-32 and are dropped; stale late frames (`seq < expected`)
+are discarded.
+
+### Checkpoint format (`RFCK` v1)
+
+`FlightComputer::save_checkpoint` serializes the complete deterministic state
+(tick, mode, abort reason, EKF nominal state + 12×12 covariance + held IMU,
+mass, engine/FDIR monitors, active/previous/best G-FOLD plans, golden-section
+search state, and guidance counters) into a fixed `[u8; 16384]` buffer with
+zero heap allocations:
+
+- Header (20 B): `magic = "RFCK"`, `version = 1`, `reserved = 0`, `seq` (u64),
+  `payload_len` (u32).
+- Payload: fixed little-endian state (~12.4 KB).
+- Trailer (4 B): IEEE 802.3 CRC-32 over header + payload.
+
+`CheckpointWriter` alternates between pre-opened `ckpt_0.bin` and `ckpt_1.bin`
+in `/dev/shm` using `libc::pwrite`. On restore, `load_latest` validates both
+slots and loads the highest valid `seq`; if the newest slot was torn or
+corrupted, it falls back to the previous slot (losing at most 1 tick = 10 ms).
+
+### Supervisor state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting
+    Starting --> Running: spawn fc-node
+    Running --> Stopped: exit code 0 (ShutdownPacket)
+    Running --> CrashDetected: waitpid non-zero / signal
+    Running --> HangDetected: now - heartbeat_ns > deadline
+    HangDetected --> Restarting: SIGKILL + waitpid
+    CrashDetected --> Restarting: within rate limit
+    HangDetected --> EscalatedAbort: restarts > max_restarts in window
+    CrashDetected --> EscalatedAbort: restarts > max_restarts in window
+    Restarting --> Running: spawn fc-node --restore
+    EscalatedAbort --> Running: set force_abort + spawn --restore --force-abort
+    Stopped --> [*]
+```
+
+Every transition is recorded with monotonic timestamps in `events.json`. On a
+production Linux flight computer (e.g. Jetson or Pi), the same mechanism maps
+directly to `systemd` `WatchdogSec=` (replacing the mmap beat with
+`sd_notify("WATCHDOG=1")`) backed by a hardware timer (`/dev/watchdog`) to
+catch kernel hangs as well as userspace freezes.
+
+### Running supervised flights & fault campaign
+
+```sh
+# Build all binaries (fc-node, fc-supervisor, sim-runner, viewer)
+cargo build --release --bins
+
+# Single supervised flight with mid-descent SIGKILL + viewer replay
+./target/release/sim-runner supervised --fault sigkill --fault-time 10.0 --out results/supervised.jsonl
+./target/release/viewer results/supervised.jsonl
+
+# Full 10-class fault-injection campaign (50 runs/fault = 500 runs)
+./target/release/sim-runner faults --runs 50 --seed 42 --threads 2 --out results/
+```
+
+### Measured fault-injection campaign
+
+50 dispersed runs per fault class (500 total, seed 42, randomized fault onset
+4–20 s during powered descent, `heartbeat_deadline = 35 ms`,
+`frame_timeout = 15 ms`, `max_restarts = 3` per 10 s, 4-core Linux x86_64 VM,
+`--release`, wall time 536.1 s):
+
+| fault class | runs | detect p50 / p95 / max (ms) | recovery p50 / p95 / max (ms) | stale ticks p95 | max lost state | landing success | miss p95 (m) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `baseline` (no fault) | 50 | — | — | 0.0 | 0 | **100.0 %** (50/50) | 0.344 |
+| `sigstop_hang` | 50 | 35.5 / 36.0 / 36.0 | 44.1 / 56.9 / 58.2 | 3.0 | 0 | **100.0 %** (50/50) | 0.342 |
+| `sigkill_crash` | 50 | 0.8 / 1.4 / 1.6 | 20.0 / 24.9 / 27.0 | 1.0 | 0 | **100.0 %** (50/50) | 0.343 |
+| `in_process_panic` | 50 | 1.1 / 1.6 / 1.7 | 19.2 / 24.1 / 27.7 | 1.0 | 0 | **100.0 %** (50/50) | 0.344 |
+| `infinite_loop_hang` | 50 | 35.6 / 36.0 / 39.0 | 45.5 / 55.0 / 57.8 | 3.0 | 0 | **96.0 %** (48/50) | 0.401 |
+| `dropped_frames` (5-tick burst) | 50 | 15.1 / 15.1 / 15.1 | 75.6 / 82.2 / 84.3 | 5.0 | 0 | **92.0 %** (46/50) | 17.123 |
+| `corrupt_frames` (5-tick burst) | 50 | 19.0 / 23.7 / 27.0 | 106.8 / 115.7 / 120.5 | 6.0 | 0 | **94.0 %** (47/50) | 21.870 |
+| `delayed_frames` (3× 23 ms) | 50 | 19.5 / 23.8 / 67.3 | 57.5 / 66.8 / 71.1 | 4.0 | 0 | **100.0 %** (50/50) | 0.339 |
+| `cpu_starvation` (180 ms, 3 hogs) | 50 | 35.7 / 51.2 / 71.9 | 203.9 / 221.8 / 233.9 | 72.0 | 0 | **54.0 %** (27/50) | 232.415 |
+| `corrupt_checkpoint` | 50 | 0.9 / 1.4 / 4.4 | 19.7 / 24.7 / 31.9 | 11.0 | 1 | **94.0 %** (47/50) | 4.479 |
+
+Key observations and caveats:
+- **Zero lost state on crashes/hangs:** `sigstop_hang`, `sigkill_crash`,
+  `in_process_panic`, and `infinite_loop_hang` restored with 0 lost ticks across
+  all 200 runs; `corrupt_frames` rejected 250 / 250 bit-flipped frames via
+  CRC-32 with 0 spurious restarts; `corrupt_checkpoint` triggered 50 / 50 clean
+  fallbacks to the previous slot (exactly 1 lost tick).
+- **Sustained CPU starvation:** pinning `fc-node` to one core at `nice +19`
+  under 3 competing spin threads for 180 ms trips the 35 ms watchdog multiple
+  times (181 total restarts across 50 runs, including 1 real torn-checkpoint
+  fallback), exceeding `max_restarts = 3` and escalating to safe abort on 23
+  runs. Real flight software would prevent this with `SCHED_FIFO` priority and
+  isolated cores (`isolcpus`).
+- **Stale-command attitude sensitivity:** holding a non-zero gimbal deflection
+  constant for 5–11 ticks (50–110 ms) during a high-thrust braking turn can push
+  tilt past the 35° abort limit, accounting for the few non-landings in
+  `dropped_frames`, `corrupt_frames`, `infinite_loop_hang`, and
+  `corrupt_checkpoint`.
+- **Testbed caveats:** measurements are on a 4-core Linux VM over local Unix
+  datagram sockets (not a real RS-422/CAN/SpaceWire bus or `PREEMPT_RT` kernel),
+  and healthy ticks run frame-locked as fast as the link responds while outage
+  ticks pace at real wall-clock `frame_timeout_ms`.
 
 ## Limitations
 

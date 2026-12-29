@@ -80,6 +80,33 @@ pub struct Ekf {
 }
 
 impl Ekf {
+    pub(crate) fn last_imu(&self) -> Option<(Vec3, Vec3)> {
+        self.last_imu
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        cfg: EkfConfig,
+        pos: Vec3,
+        vel: Vec3,
+        att: Quat,
+        gyro_bias: Vec3,
+        p: Cov,
+        last_imu: Option<(Vec3, Vec3)>,
+        rejected: u32,
+    ) -> Self {
+        Ekf {
+            cfg,
+            pos,
+            vel,
+            att,
+            gyro_bias,
+            p,
+            last_imu,
+            rejected,
+        }
+    }
+
     pub fn new(cfg: EkfConfig, init: &NavInit) -> Self {
         let mut p = [[0.0; NX]; NX];
         for i in 0..3 {

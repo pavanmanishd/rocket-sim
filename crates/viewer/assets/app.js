@@ -1089,6 +1089,22 @@
       if (!p.cache || p.cache.w !== w || p.cache.h !== h || p.cache.dpr !== dpr) p.cache = { img: renderPlotStatic(p, w, h, dpr), w, h, dpr };
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(p.cache.img, 0, 0, w, h);
+      if (DATA.events && DATA.events.length) {
+        for (const ev of DATA.events) {
+          const ex = Math.round(xOf(ev.t, w)) + 0.5;
+          const isFault = ev.kind === "fault_injected";
+          ctx.strokeStyle = isFault ? "rgba(239,68,68,0.85)" : "rgba(34,197,94,0.85)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 2]);
+          ctx.beginPath(); ctx.moveTo(ex, 0); ctx.lineTo(ex, h); ctx.stroke();
+          ctx.setLineDash([]);
+          if (p.strip && ev.label) {
+            ctx.fillStyle = isFault ? "#ef4444" : "#22c55e";
+            ctx.font = "600 8px ui-monospace, SFMono-Regular, monospace";
+            ctx.fillText(ev.label, Math.min(ex + 3, w - 58), isFault ? 9 : h - 3);
+          }
+        }
+      }
       const x = xOf(S.t[i], w);
       ctx.fillStyle = "rgba(15,17,21,0.55)";
       ctx.fillRect(x, 0, w - 4 - x, h);

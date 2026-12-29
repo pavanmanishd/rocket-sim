@@ -2,6 +2,7 @@
 //! `flight-computer`, plus telemetry and the Monte Carlo campaign runner.
 
 pub mod closed_loop;
+pub mod fault_campaign;
 pub mod metrics;
 pub mod monte_carlo;
 pub mod scenario;

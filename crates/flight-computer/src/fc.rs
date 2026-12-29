@@ -56,6 +56,30 @@ pub enum AbortReason {
     NavigationLost,
     GuidanceFailure,
     AttitudeExcursion,
+    SupervisorEscalation,
+}
+
+pub(crate) struct FcCheckpointParts<'a> {
+    pub tick: u64,
+    pub mode: FlightMode,
+    pub abort_reason: AbortReason,
+    pub ekf: &'a Ekf,
+    pub mass: f64,
+    pub thrust_model: f64,
+    pub last_cmd: ActuatorCmd,
+    pub last_gyro: Vec3,
+    pub thrust_mon: &'a ThrustMonitor,
+    pub gimbal_mon: &'a GimbalMonitor,
+    pub guidance: &'a Guidance,
+    pub since_gnss: f64,
+    pub since_alt: f64,
+    pub imu_ok: bool,
+    pub last_cycle_start: f64,
+    pub replan_request: bool,
+    pub replan_wide: bool,
+    pub thrust_dir: Vec3,
+    pub stuck_thrust_cap: f64,
+    pub blend_start: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -205,6 +229,117 @@ impl FlightComputer {
 
     pub fn mode(&self) -> FlightMode {
         self.mode
+    }
+
+    pub fn tick_count(&self) -> u64 {
+        self.tick
+    }
+
+    /// Force safe abort mode (e.g. when a supervisor escalates after repeated
+    /// restarts). No-op if already landed.
+    pub fn force_abort(&mut self, reason: AbortReason) {
+        if self.mode != FlightMode::Landed {
+            self.mode = FlightMode::Abort;
+            self.abort_reason = reason;
+        }
+    }
+
+    /// Advance internal time and dead-reckon navigation across `missed`
+    /// ticks while the flight computer was restarting or disconnected, so
+    /// `tick * dt` stays aligned with plant time and the EKF covariance
+    /// reflects the outage. Allocation-free.
+    pub fn resync_missed_ticks(&mut self, missed: u64) {
+        let dt = self.cfg.dt;
+        let v = self.cfg.vehicle;
+        let steps = missed.min(1_000);
+        for _ in 0..steps {
+            if self.tick > 0 {
+                self.imu_ok = self.ekf.propagate(None, dt);
+                let eta_flow = clamp(self.thrust_mon.eta, 0.2, 1.3);
+                self.mass =
+                    (self.mass - v.alpha() * eta_flow * self.thrust_model * dt).max(v.dry_mass);
+                self.since_gnss += dt;
+                self.since_alt += dt;
+            }
+            self.tick += 1;
+        }
+        if missed > steps {
+            self.tick += missed - steps;
+        }
+    }
+
+    pub(crate) fn checkpoint_parts(&self) -> FcCheckpointParts<'_> {
+        FcCheckpointParts {
+            tick: self.tick,
+            mode: self.mode,
+            abort_reason: self.abort_reason,
+            ekf: &self.ekf,
+            mass: self.mass,
+            thrust_model: self.thrust_model,
+            last_cmd: self.last_cmd,
+            last_gyro: self.last_gyro,
+            thrust_mon: &self.thrust_mon,
+            gimbal_mon: &self.gimbal_mon,
+            guidance: &self.guidance,
+            since_gnss: self.since_gnss,
+            since_alt: self.since_alt,
+            imu_ok: self.imu_ok,
+            last_cycle_start: self.last_cycle_start,
+            replan_request: self.replan_request,
+            replan_wide: self.replan_wide,
+            thrust_dir: self.thrust_dir,
+            stuck_thrust_cap: self.stuck_thrust_cap,
+            blend_start: self.blend_start,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_checkpoint_parts(
+        cfg: FcConfig,
+        tick: u64,
+        mode: FlightMode,
+        abort_reason: AbortReason,
+        ekf: Ekf,
+        mass: f64,
+        thrust_model: f64,
+        last_cmd: ActuatorCmd,
+        last_gyro: Vec3,
+        thrust_mon: ThrustMonitor,
+        gimbal_mon: GimbalMonitor,
+        guidance: Guidance,
+        since_gnss: f64,
+        since_alt: f64,
+        imu_ok: bool,
+        last_cycle_start: f64,
+        replan_request: bool,
+        replan_wide: bool,
+        thrust_dir: Vec3,
+        stuck_thrust_cap: f64,
+        blend_start: f64,
+    ) -> Self {
+        FlightComputer {
+            cfg,
+            tick,
+            mode,
+            abort_reason,
+            ekf,
+            mass,
+            thrust_model,
+            last_cmd,
+            last_gyro,
+            thrust_mon,
+            gimbal_mon,
+            guidance,
+            since_gnss,
+            since_alt,
+            imu_ok,
+            last_cycle_start,
+            replan_request,
+            replan_wide,
+            thrust_dir,
+            stuck_thrust_cap,
+            blend_start,
+        }
     }
 
     pub fn plan(&self) -> Option<&Plan> {

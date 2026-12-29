@@ -28,6 +28,28 @@ pub struct ThrustMonitor {
 }
 
 impl ThrustMonitor {
+    pub(crate) fn below_for(&self) -> f64 {
+        self.below_for
+    }
+
+    pub(crate) const fn from_parts(
+        eta: f64,
+        time_constant: f64,
+        threshold: f64,
+        persistence: f64,
+        below_for: f64,
+        derated: bool,
+    ) -> Self {
+        ThrustMonitor {
+            eta,
+            time_constant,
+            threshold,
+            persistence,
+            below_for,
+            derated,
+        }
+    }
+
     pub const fn new(time_constant: f64, threshold: f64, persistence: f64) -> Self {
         ThrustMonitor {
             eta: 1.0,
@@ -86,6 +108,33 @@ pub struct GimbalMonitor {
 }
 
 impl GimbalMonitor {
+    pub(crate) fn residual_for(&self) -> [f64; 2] {
+        self.residual_for
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn from_parts(
+        model: [f64; 2],
+        max_angle: f64,
+        max_rate: f64,
+        time_constant: f64,
+        threshold: f64,
+        persistence: f64,
+        residual_for: [f64; 2],
+        stuck: [bool; 2],
+    ) -> Self {
+        GimbalMonitor {
+            model,
+            max_angle,
+            max_rate,
+            time_constant,
+            threshold,
+            persistence,
+            residual_for,
+            stuck,
+        }
+    }
+
     pub const fn new(
         max_angle: f64,
         max_rate: f64,

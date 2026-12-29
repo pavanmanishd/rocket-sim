@@ -26,6 +26,7 @@ pub fn abort_name(r: flight_computer::AbortReason) -> &'static str {
         NavigationLost => "navigation_lost",
         GuidanceFailure => "guidance_failure",
         AttitudeExcursion => "attitude_excursion",
+        SupervisorEscalation => "supervisor_escalation",
     }
 }
 

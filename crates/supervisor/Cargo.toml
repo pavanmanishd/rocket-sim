@@ -1,0 +1,21 @@
+[package]
+name = "supervisor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flight-computer = { path = "../flight-computer" }
+libc.workspace = true
+math3d = { path = "../math3d" }
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "fc-node"
+path = "src/bin/fc_node.rs"
+
+[[bin]]
+name = "fc-supervisor"
+path = "src/bin/fc_supervisor.rs"

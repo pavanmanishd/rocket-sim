@@ -9,6 +9,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod atmos;
+pub mod checkpoint;
 pub mod config;
 pub mod control;
 pub mod ekf;
@@ -18,6 +19,7 @@ pub mod gfold;
 pub mod guidance;
 pub mod socp;
 
+pub use checkpoint::{crc32, validate_checkpoint, CheckpointError, CHECKPOINT_SIZE};
 pub use config::{AbortConfig, ControlConfig, FcConfig, FdirConfig, GuidanceConfig, VehicleModel};
 pub use ekf::{EkfConfig, NavInit};
 pub use fc::{

@@ -58,6 +58,13 @@ pub struct PlanTrack {
 }
 
 #[derive(Debug, Serialize)]
+pub struct TimelineEvent {
+    pub t: f64,
+    pub kind: String,
+    pub label: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Dispersion {
     pub source: String,
     pub runs: u64,
@@ -77,6 +84,7 @@ pub struct Document {
     pub fault_names: Vec<String>,
     pub series: Series,
     pub plans: Vec<PlanTrack>,
+    pub events: Vec<TimelineEvent>,
     pub dispersion: Option<Dispersion>,
 }
 
@@ -116,6 +124,7 @@ pub fn parse_flight(text: &str, source: &str) -> Result<Document, String> {
     let mut summary = Value::Null;
     let mut s = Series::default();
     let mut plans = Vec::new();
+    let mut events = Vec::new();
     let mut fault_names: Vec<String> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
@@ -257,6 +266,24 @@ pub fn parse_flight(text: &str, source: &str) -> Result<Document, String> {
                     pos: pts,
                 });
             }
+            Some("event") => {
+                let t = num(&v, "/t", line)?;
+                let kind = v
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("event")
+                    .to_string();
+                let label = v
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&kind)
+                    .to_string();
+                events.push(TimelineEvent {
+                    t: round(t, 1e4),
+                    kind,
+                    label,
+                });
+            }
             Some("summary") => summary = v,
             Some(other) => return Err(format!("line {line}: unknown record type '{other}'")),
             None => return Err(format!("line {line}: record without a type")),
@@ -293,6 +320,7 @@ pub fn parse_flight(text: &str, source: &str) -> Result<Document, String> {
         fault_names: names,
         series: s,
         plans,
+        events,
         dispersion: None,
     })
 }
