@@ -711,6 +711,38 @@ Key observations and caveats:
   and healthy ticks run frame-locked as fast as the link responds while outage
   ticks pace at real wall-clock `frame_timeout_ms`.
 
+### CPU starvation with real-time priority
+
+`--rt-priority N` runs `fc-node` as `SCHED_FIFO` at priority N and `fc-supervisor`
+one level above it, so a stuck flight computer cannot starve its own watchdog. If
+the kernel refuses, both exit with an error and do not carry on at normal priority.
+
+```sh
+./target/release/sim-runner faults --runs 50 --seed 42 --fault starvation --out results/
+./target/release/sim-runner faults --runs 50 --seed 42 --fault starvation --rt-priority 50 --out results/
+```
+
+The fault is unchanged: `fc-node` pinned to core 0 at `nice +19`, 3 spin threads on
+the same core for 180 ms, the same 50 scenarios and fault times. Each setting ran
+twice on 30 December 2026, in the order normal, FIFO, FIFO, normal:
+
+| `fc-node` scheduling | landed | restarts | stale ticks p50 / max |
+|---|---:|---:|---:|
+| normal, `nice +19` | 46/50, 45/50 | 50, 57 | 12 / 13 |
+| `SCHED_FIFO` 50 | 50/50, 50/50 | 0, 0 | 0 / 0 |
+| normal, `nice 0` (one run of 50) | 50/50 | 0 | 1 / 3 |
+
+- These ran in a container with 4 cores of a Linux 7.0 arm64 VM on an Apple M4 Pro.
+  The 27/50 in the table above came from a different x86_64 VM, so compare only
+  within one table.
+- `nice 0` alone also lands every run here, so much of the failure comes from the
+  `nice +19` the fault gives the flight computer. It still misses up to 3 ticks per
+  flight, where `SCHED_FIFO` misses none.
+- `SCHED_FIFO` does not make this a real-time system. The kernel is not
+  `PREEMPT_RT`, the VM shares the laptop with other work, and no worst-case latency
+  was measured. It also does not help with a real hang: `infinite_loop_hang` landed
+  47/50 with and without it.
+
 ## Limitations
 
 - Flat, non-rotating Earth; constant gravity.

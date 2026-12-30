@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
   sim-runner single      [--seed N] [--fault none|derate|stuck|dropout] [--dispersed INDEX] [--out FILE]
   sim-runner monte-carlo [--runs N] [--seed N] [--threads N] [--out DIR]
   sim-runner supervised  [--seed N] [--fault baseline|sigstop|sigkill|panic|hang|dropped|corrupt|delayed|starvation|corrupt_ckpt] [--fault-time S] [--out FILE]
-  sim-runner faults      [--runs N] [--seed N] [--threads N] [--deadline-ms N] [--timeout-ms N] [--out DIR]";
+  sim-runner faults      [--runs N] [--seed N] [--threads N] [--deadline-ms N] [--timeout-ms N] [--fault NAME] [--rt-priority N] [--starved-nice N] [--out DIR]";
 
 struct Args {
     command: String,
@@ -194,6 +194,9 @@ fn faults_campaign(a: &Args) -> Result<(), String> {
         "threads",
         "deadline-ms",
         "timeout-ms",
+        "fault",
+        "rt-priority",
+        "starved-nice",
         "out",
     ])?;
     let runs: usize = a.num("runs", 50)?;
@@ -205,10 +208,24 @@ fn faults_campaign(a: &Args) -> Result<(), String> {
     let mut cfg = SupervisedConfig::discover()?;
     cfg.heartbeat_deadline_ms = a.num("deadline-ms", cfg.heartbeat_deadline_ms)?;
     cfg.frame_timeout_ms = a.num("timeout-ms", cfg.frame_timeout_ms)?;
+    cfg.starved_nice = a.num("starved-nice", cfg.starved_nice)?;
+    cfg.rt_priority = match a.get("rt-priority") {
+        None => None,
+        Some(v) => Some(
+            v.parse()
+                .map_err(|_| format!("invalid value for --rt-priority: {v}"))?,
+        ),
+    };
+    let only = match a.get("fault") {
+        None => None,
+        Some(f) => {
+            Some(ProcessFault::parse(f).ok_or_else(|| format!("unknown process fault '{f}'"))?)
+        }
+    };
 
     let dir = PathBuf::from(a.get("out").unwrap_or("results"));
     fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let report = run_campaign(runs, seed, threads, &cfg)?;
+    let report = run_campaign(runs, seed, threads, &cfg, only)?;
     print_campaign_table(&report);
     let path = dir.join("fault_campaign.json");
     let file = File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;

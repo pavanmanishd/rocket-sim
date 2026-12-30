@@ -35,6 +35,8 @@ pub struct SupervisorConfig {
     pub restart_window_ms: u64,
     pub pin_cpu: Option<usize>,
     pub nice_delta: Option<i32>,
+    /// `SCHED_FIFO` priority of `fc-node`. The watchdog runs one level above it.
+    pub rt_priority: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +121,9 @@ impl Supervisor {
         }
         if let Some(nice) = self.cfg.nice_delta {
             cmd.arg("--nice").arg(nice.to_string());
+        }
+        if let Some(priority) = self.cfg.rt_priority {
+            cmd.arg("--rt-priority").arg(priority.to_string());
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())

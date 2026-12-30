@@ -20,6 +20,7 @@ use supervisor::protocol::{
     actuator_flags, decode_sensor, decode_shutdown, encode_actuator, peek_kind, sensor_flags,
     ActuatorPacket, ACTUATOR_FRAME_SIZE, KIND_SENSOR, KIND_SHUTDOWN, SENSOR_FRAME_SIZE,
 };
+use supervisor::sched::set_fifo;
 
 struct Cli {
     plant_sock: PathBuf,
@@ -31,6 +32,7 @@ struct Cli {
     force_abort: bool,
     pin_cpu: Option<usize>,
     nice_delta: Option<i32>,
+    rt_priority: Option<i32>,
 }
 
 fn parse_cli() -> Result<Cli, String> {
@@ -44,6 +46,7 @@ fn parse_cli() -> Result<Cli, String> {
     let mut force_abort = false;
     let mut pin_cpu = None;
     let mut nice_delta = None;
+    let mut rt_priority = None;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -62,6 +65,10 @@ fn parse_cli() -> Result<Cli, String> {
                 let v = args.next().ok_or("--nice requires value")?;
                 nice_delta = Some(v.parse::<i32>().map_err(|_| "bad --nice")?);
             }
+            "--rt-priority" => {
+                let v = args.next().ok_or("--rt-priority requires value")?;
+                rt_priority = Some(v.parse::<i32>().map_err(|_| "bad --rt-priority")?);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -76,6 +83,7 @@ fn parse_cli() -> Result<Cli, String> {
         force_abort,
         pin_cpu,
         nice_delta,
+        rt_priority,
     })
 }
 
@@ -97,6 +105,9 @@ fn apply_scheduling(pin_cpu: Option<usize>, nice_delta: Option<i32>) {
 
 fn run(cli: Cli) -> Result<(), String> {
     apply_scheduling(cli.pin_cpu, cli.nice_delta);
+    if let Some(priority) = cli.rt_priority {
+        set_fifo(priority).map_err(|e| format!("set SCHED_FIFO: {e}"))?;
+    }
 
     let spec = FcInitSpec::load(&cli.init_file).map_err(|e| format!("load init: {e}"))?;
     let (cfg, init, initial_throttle) = spec.to_parts();

@@ -5,4 +5,5 @@ pub mod checkpoint_store;
 pub mod heartbeat;
 pub mod init;
 pub mod protocol;
+pub mod sched;
 pub mod watchdog;

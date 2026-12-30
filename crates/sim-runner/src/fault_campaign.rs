@@ -113,6 +113,10 @@ pub struct SupervisedConfig {
     pub frame_timeout_ms: u64,
     pub max_restarts: u32,
     pub restart_window_ms: u64,
+    /// `SCHED_FIFO` priority for `fc-node`, or `None` for normal scheduling.
+    pub rt_priority: Option<i32>,
+    /// Nice value of `fc-node` in the CPU starvation runs.
+    pub starved_nice: i32,
 }
 
 impl SupervisedConfig {
@@ -144,6 +148,8 @@ impl SupervisedConfig {
             frame_timeout_ms: 15,
             max_restarts: 3,
             restart_window_ms: 10_000,
+            rt_priority: None,
+            starved_nice: 19,
         })
     }
 }
@@ -338,7 +344,10 @@ pub fn run_supervised(
             .arg("--pin-cpu")
             .arg(starvation_cpu.to_string())
             .arg("--nice")
-            .arg("19");
+            .arg(cfg.starved_nice.to_string());
+    }
+    if let Some(priority) = cfg.rt_priority {
+        sup_cmd.arg("--rt-priority").arg(priority.to_string());
     }
     sup_cmd
         .stdin(Stdio::null())
@@ -955,12 +964,14 @@ fn summarize_class(fault: ProcessFault, runs: &[SupervisedRunResult]) -> FaultCl
     }
 }
 
-/// Run the full fault-injection campaign across baseline and all 9 fault types.
+/// Run the fault-injection campaign across baseline and all 9 fault types, or
+/// for `only` one of them with the same seeds and fault times.
 pub fn run_campaign(
     runs_per_fault: usize,
     seed: u64,
     threads: usize,
     cfg: &SupervisedConfig,
+    only: Option<ProcessFault>,
 ) -> Result<FaultCampaignReport, String> {
     let t0 = Instant::now();
     let pool = rayon::ThreadPoolBuilder::new()
@@ -970,6 +981,9 @@ pub fn run_campaign(
 
     let mut classes = Vec::with_capacity(ProcessFault::ALL.len());
     for (ci, &fault) in ProcessFault::ALL.iter().enumerate() {
+        if only.is_some_and(|f| f != fault) {
+            continue;
+        }
         let items: Vec<(Scenario, Option<u64>)> = (0..runs_per_fault)
             .map(|i| {
                 let sc = Scenario::dispersed(seed, i as u64, Some(FaultKind::None));

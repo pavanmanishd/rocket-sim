@@ -6,6 +6,7 @@
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use supervisor::sched::set_fifo;
 use supervisor::watchdog::{Supervisor, SupervisorConfig};
 
 fn parse_cli() -> Result<SupervisorConfig, String> {
@@ -23,6 +24,7 @@ fn parse_cli() -> Result<SupervisorConfig, String> {
     let mut restart_window_ms = 10_000u64;
     let mut pin_cpu = None;
     let mut nice_delta = None;
+    let mut rt_priority = None;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -57,6 +59,10 @@ fn parse_cli() -> Result<SupervisorConfig, String> {
                 let v = args.next().ok_or("--nice requires value")?;
                 nice_delta = Some(v.parse().map_err(|_| "bad --nice")?);
             }
+            "--rt-priority" => {
+                let v = args.next().ok_or("--rt-priority requires value")?;
+                rt_priority = Some(v.parse().map_err(|_| "bad --rt-priority")?);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -75,6 +81,7 @@ fn parse_cli() -> Result<SupervisorConfig, String> {
         restart_window_ms,
         pin_cpu,
         nice_delta,
+        rt_priority,
     })
 }
 
@@ -86,6 +93,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(priority) = cfg.rt_priority {
+        // One level above fc-node, so a stuck fc-node cannot starve its watchdog.
+        if let Err(e) = set_fifo(priority + 1) {
+            eprintln!("fc-supervisor: set SCHED_FIFO: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     let mut sup = Supervisor::new(cfg);
     match sup.run() {
         Ok(_) => ExitCode::SUCCESS,
