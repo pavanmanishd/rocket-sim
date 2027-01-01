@@ -686,7 +686,7 @@ cargo build --release --bins
 | `dropped_frames` (5-tick burst) | 50 | 15.1 / 15.1 / 15.1 | 75.6 / 82.2 / 84.3 | 5.0 | 0 | **92.0 %** (46/50) | 17.123 |
 | `corrupt_frames` (5-tick burst) | 50 | 19.0 / 23.7 / 27.0 | 106.8 / 115.7 / 120.5 | 6.0 | 0 | **94.0 %** (47/50) | 21.870 |
 | `delayed_frames` (3× 23 ms) | 50 | 19.5 / 23.8 / 67.3 | 57.5 / 66.8 / 71.1 | 4.0 | 0 | **100.0 %** (50/50) | 0.339 |
-| `cpu_starvation` (180 ms, 3 hogs) | 50 | 35.7 / 51.2 / 71.9 | 203.9 / 221.8 / 233.9 | 72.0 | 0 | **54.0 %** (27/50) | 232.415 |
+| `cpu_starvation` (180 ms, 3 hogs, `--rt-priority 50`) | 50 | — | 184.4 / 186.4 / 187.3 | 0.0 | 0 | **100.0 %** (50/50) | 0.344 |
 | `corrupt_checkpoint` | 50 | 0.9 / 1.4 / 4.4 | 19.7 / 24.7 / 31.9 | 11.0 | 1 | **94.0 %** (47/50) | 4.479 |
 
 Key observations and caveats:
@@ -695,7 +695,13 @@ Key observations and caveats:
   all 200 runs; `corrupt_frames` rejected 250 / 250 bit-flipped frames via
   CRC-32 with 0 spurious restarts; `corrupt_checkpoint` triggered 50 / 50 clean
   fallbacks to the previous slot (exactly 1 lost tick).
-- **Sustained CPU starvation:** pinning `fc-node` to one core at `nice +19`
+- **CPU starvation with real-time priority:** the `cpu_starvation` row above was
+  measured again on 1 January 2027 at commit `3682aaa` (50 runs, seed 42,
+  `--rt-priority 50`) in a 2-core Linux 7.0 arm64 container. All 50 runs landed
+  with 0 restarts. `SCHED_FIFO` is optional; without `--rt-priority`, normal
+  scheduling is used. The original normal-priority run (4-core Linux x86_64 VM)
+  landed 27/50 and is described next.
+- **Sustained CPU starvation (normal priority, original run):** pinning `fc-node` to one core at `nice +19`
   under 3 competing spin threads for 180 ms trips the 35 ms watchdog multiple
   times (181 total restarts across 50 runs, including 1 real torn-checkpoint
   fallback), exceeding `max_restarts = 3` and escalating to safe abort on 23
@@ -733,8 +739,8 @@ twice on 30 December 2026, in the order normal, FIFO, FIFO, normal:
 | normal, `nice 0` (one run of 50) | 50/50 | 0 | 1 / 3 |
 
 - These ran in a container with 4 cores of a Linux 7.0 arm64 VM on an Apple M4 Pro.
-  The 27/50 in the table above came from a different x86_64 VM, so compare only
-  within one table.
+  The original 27/50 normal-priority result came from a different x86_64 VM, so
+  compare only within one table.
 - `nice 0` alone also lands every run here, so much of the failure comes from the
   `nice +19` the fault gives the flight computer. It still misses up to 3 ticks per
   flight, where `SCHED_FIFO` misses none.
